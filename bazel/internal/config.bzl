@@ -312,7 +312,7 @@ def env_for_available_tools(
 
     Args:
         location_specifier: The location make variable (execpath or rootpath) that we try to emulate with the produced path
-        os: Either 'unknown' for macros, or 'linux', or 'macos'
+        os: Either 'unknown' for macros, or 'linux', 'macos', or 'windows'
 
     Returns:
         A dictionary of env vars to be added to a rule that expects to lookup tools
@@ -320,7 +320,7 @@ def env_for_available_tools(
 
     if location_specifier not in (("execpath", "rootpath")):
         fail("Unsupported location_specifier: {}".format(location_specifier))
-    if os not in (("unknown", "linux_aarch64", "linux_x86_64", "macos")):
+    if os not in (("unknown", "linux_aarch64", "linux_x86_64", "macos", "windows")):
         fail("Unsupported os: {}".format(os))
 
     def build_path(label, format_name):
@@ -337,11 +337,17 @@ def env_for_available_tools(
 
     # SDLC-4549: the OSS tree builds Mojo/MAX from source, so MODULAR_MOJO_MAX_PACKAGE_ROOT
     # no longer points at an unpacked prebuilt wheel — only the debug-server path is set.
+    windows_env = {
+        "LLVM_SYMBOLIZER_PATH": build_path(Label("@llvm-project//llvm:llvm-symbolizer"), lambda x: x + ".exe"),
+    }
     os_specifics = select({
+        "@platforms//os:windows": windows_env,
         "@platforms//os:linux": {"LLDB_DEBUGSERVER_PATH": build_path(Label("@llvm-project//lldb:lldb-server"), lambda x: x)},
         "@platforms//os:macos": {"LLDB_DEBUGSERVER_PATH": build_path(Label("@llvm-project//lldb:debugserver"), lambda x: x)},
     })
-    if os == "linux_x86_64":
+    if os == "windows":
+        os_specifics = windows_env
+    elif os == "linux_x86_64":
         os_specifics = {
             "LLDB_DEBUGSERVER_PATH": build_path(Label("@llvm-project//lldb:lldb-server"), lambda x: x),
         }

@@ -13,6 +13,7 @@
 
 #include "Mojo/Support/Configuration.h"
 #include "Support/Configuration.h"
+#include "Support/PlatformLibNames.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/FileSystem.h"
@@ -133,7 +134,7 @@ SmallVector<std::string> MojoConfig::getPluginPaths(StringRef defaultPaths) {
 
 StringRef MojoConfig::getLLDBPluginPath() {
   return getPath(STRINGIFY_MOJO_CONFIG(".lldb_plugin_path"),
-                 ("lib/libMojoLLDB" + getLibExtension()).str());
+                 "lib/" + PlatformLibrary::getSharedLibraryName("MojoLLDB"));
 }
 
 StringRef MojoConfig::getLLDBPath() {
@@ -146,29 +147,29 @@ StringRef MojoConfig::getLLDBPath() {
 
 StringRef MojoConfig::getCompilerRTPath() {
   return getPath(STRINGIFY_MOJO_CONFIG(".compilerrt_path"),
-                 ("lib/libKGENCompilerRTShared" + getLibExtension()).str());
+                 "lib/" + PlatformLibrary::getSharedLibraryName("KGENCompilerRTShared"));
 }
 
 StringRef MojoConfig::getCompilerRTTSanPath() {
   return getPath(
       STRINGIFY_MOJO_CONFIG(".compilerrt_tsan_path"),
-      ("lib/tsan/libKGENCompilerRTShared" + getLibExtension()).str());
+      "lib/tsan/" + PlatformLibrary::getSharedLibraryName("KGENCompilerRTShared"));
 }
 
 StringRef MojoConfig::getMDriverTSanPath() {
   return getPath(STRINGIFY_MOJO_CONFIG(".mdriver_tsan_path"),
-                 ("lib/tsan/libMDriver" + getLibExtension()).str());
+                 "lib/tsan/" + PlatformLibrary::getSharedLibraryName("MDriver"));
 }
 
 StringRef MojoConfig::getRuntimeGlobalsTSanPath() {
   return getPath(
       STRINGIFY_MOJO_CONFIG(".runtime_globals_tsan_path"),
-      ("lib/tsan/libAsyncRTRuntimeGlobals" + getLibExtension()).str());
+      "lib/tsan/" + PlatformLibrary::getSharedLibraryName("AsyncRTRuntimeGlobals"));
 }
 
 StringRef MojoConfig::getMGPRTPath() {
   return getPath(STRINGIFY_MOJO_CONFIG(".mgprt_path"),
-                 ("lib/libMGPRT" + getLibExtension()).str());
+                 "lib/" + PlatformLibrary::getSharedLibraryName("MGPRT"));
 }
 
 //===----------------------------------------------------------------------===//
@@ -235,7 +236,7 @@ void MojoConfig::appendSharedLibraryLinkArgs(SmallVectorImpl<StringRef> &args) {
   // dependency graph instead and never reach this.
   StringRef bindings =
       getPath(STRINGIFY_MOJO_CONFIG(".shared_libs_artmb"),
-              ("lib/libAsyncRTMojoBindings" + getLibExtension()).str());
+              "lib/" + PlatformLibrary::getSharedLibraryName("AsyncRTMojoBindings"));
   if (llvm::sys::fs::exists(bindings))
     args.push_back(bindings);
 }

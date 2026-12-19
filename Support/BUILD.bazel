@@ -119,11 +119,19 @@ modular_cc_library(
         "include/Support/STLExtras.h",
         "include/Support/StringExtras.h",
     ],
-    local_defines = [
-        "SHARED_LIBRARY_PREFIX='\"lib\"'",
-        "STATIC_LIBRARY_PREFIX='\"lib\"'",
-        "STATIC_LIBRARY_SUFFIX='\".a\"'",
-    ] + select({
+    local_defines = select({
+        "@platforms//os:windows": [
+            "SHARED_LIBRARY_PREFIX='\"\"'",
+            "STATIC_LIBRARY_PREFIX='\"\"'",
+            "STATIC_LIBRARY_SUFFIX='\".lib\"'",
+        ],
+        "//conditions:default": [
+            "SHARED_LIBRARY_PREFIX='\"lib\"'",
+            "STATIC_LIBRARY_PREFIX='\"lib\"'",
+            "STATIC_LIBRARY_SUFFIX='\".a\"'",
+        ],
+    }) + select({
+        "@platforms//os:windows": ["SHARED_LIBRARY_SUFFIX='\".dll\"'"],
         "@platforms//os:macos": ["SHARED_LIBRARY_SUFFIX='\".dylib\"'"],
         "@platforms//os:linux": ["SHARED_LIBRARY_SUFFIX='\".so\"'"],
     }),

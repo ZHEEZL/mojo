@@ -1,6 +1,10 @@
 """Defines copts that all Mojo toolchains should use"""
 
 DEFAULT_MOJO_COPTS = select({
+    "//:windows_x86_64": [
+        "-target-triple=x86_64-pc-windows-msvc",
+        "--target-cpu=x86-64",
+    ],
     "//:linux_x86_64": [
         "-target-triple=x86_64-unknown-linux-gnu",
         "--target-cpu=x86-64-v3",
