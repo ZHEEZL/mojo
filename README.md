@@ -1,5 +1,7 @@
 <!-- rumdl-disable-file MD033 MD041 MD075 -->
 
+> **Experimental Windows x64 fork.** See [native build instructions and current blockers](windows/README.md). The compiler is still being ported.
+
 <div align="center">
     <img src="https://modular-assets.s3.us-east-1.amazonaws.com/images/modular-banner-github.png">
 
