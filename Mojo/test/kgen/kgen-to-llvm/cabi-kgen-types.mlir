@@ -155,3 +155,23 @@ kgen.func @arm_wide_vector(%s: !kgen.struct<(simd<4, f64>)>, %x: !kgen.scalar<si
 }
 
 }
+
+// -----
+
+module attributes {M.target_info = #M.target<triple="x86_64-pc-windows-msvc", arch="", features="", data_layout="e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128", simd_bit_width=128>} {
+
+// A floating-point member still travels in an integer register.
+// CHECK-LABEL: llvm.func internal @win64_double
+// CHECK-SAME: (%{{[a-z0-9]+}}: i64) -> i64
+kgen.func @win64_double(%s: !kgen.struct<(scalar<f64>)>) cabi -> !kgen.struct<(scalar<f64>)> {
+  hlcf.return %s : !kgen.struct<(scalar<f64>)>
+}
+
+// Neither a three-byte nor a two-register record is passed directly.
+// CHECK-LABEL: llvm.func internal @win64_indirect
+// CHECK-SAME: (%{{[a-z0-9]+}}: !llvm.ptr {llvm.sret = !llvm.struct<(i64, i64)>}, %{{[a-z0-9]+}}: !llvm.ptr {llvm.noundef}, %{{[a-z0-9]+}}: !llvm.ptr {llvm.noundef})
+kgen.func @win64_indirect(%a: !kgen.struct<(scalar<si8>, scalar<si8>, scalar<si8>)>, %b: !kgen.struct<(scalar<si64>, scalar<si64>)>) cabi -> !kgen.struct<(scalar<si64>, scalar<si64>)> {
+  hlcf.return %b : !kgen.struct<(scalar<si64>, scalar<si64>)>
+}
+
+} // module

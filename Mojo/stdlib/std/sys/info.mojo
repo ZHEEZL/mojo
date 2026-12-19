@@ -938,6 +938,15 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
         return Self._os() == "linux"
 
     @staticmethod
+    def is_windows() -> Bool:
+        """Returns True when compiling for Windows.
+
+        Returns:
+            True if the target operating system is Windows.
+        """
+        return Self._os() in ["windows", "win32"]
+
+    @staticmethod
     def is_macos() -> Bool:
         """Returns True if the host operating system is macOS.
 

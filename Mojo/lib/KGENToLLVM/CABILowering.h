@@ -210,7 +210,7 @@ struct SignatureClassification {
 /// - SystemVABIInfo (x86-64 System V AMD64 ABI)
 /// - AAPCSABIInfo (ARM64 AAPCS)
 /// - DefaultCABIInfo (pass-through for other architectures)
-/// - Future: Win64ABIInfo (Windows x64 calling convention)
+/// - Win64ABIInfo (Windows x64 C structs)
 class CABIInfo {
 public:
   virtual ~CABIInfo() = default;

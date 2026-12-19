@@ -95,7 +95,8 @@ CABIInfo::computeSignatureInfo(mlir::TypeRange argTypes, mlir::Type retType,
   // alignment to the memory that a pointer to the value points to.
   auto setIndirectAlign = [&](CoercionInfo &info, mlir::Type type) {
     int64_t align = getTypeABIAlign(type);
-    if (align > dataLayout.getTypeABIAlign(convertType(type)))
+    if (align > info.indirectAlign &&
+        align > dataLayout.getTypeABIAlign(convertType(type)))
       info.indirectAlign = align;
   };
   for (auto [info, type] : llvm::zip(result.args, argTypes))
@@ -238,8 +239,55 @@ SignatureClassification::getResultAttrs(mlir::MLIRContext *ctx) const {
 }
 
 //===----------------------------------------------------------------------===//
-// Factory Function
+// Windows x64 C ABI
 //===----------------------------------------------------------------------===//
+
+namespace {
+class Win64ABIInfo final : public CABIInfo {
+public:
+  Win64ABIInfo(mlir::MLIRContext *ctx,
+               const POPToLLVMTypeConverter &typeConverter)
+      : CABIInfo(ctx, typeConverter) {}
+
+private:
+  CoercionInfo classify(mlir::Type type, bool isReturn) const {
+    if (isZeroSize(type))
+      return CoercionInfo::ignore();
+
+    mlir::Type converted = convertType(type);
+    if (!isReturn && isa<mlir::LLVM::LLVMArrayType>(converted))
+      return CoercionInfo::indirectArgument(/*useByval=*/false);
+    auto record = dyn_cast<mlir::LLVM::LLVMStructType>(converted);
+    if (!record)
+      return {};
+
+    // The Windows x64 C convention never splits a record across registers.
+    // Only records of exactly one integer register width travel by value,
+    // even when all their members are floating point.
+    int64_t size = CabiUtils::getStructSize(record, dataLayout);
+    if (size == 1 || size == 2 || size == 4 || size == 8)
+      return CabiUtils::classifySmallIntegerStruct(size, ctx);
+    if (isReturn)
+      return CoercionInfo::sretReturn();
+
+    // The caller supplies a 16-byte-aligned temporary for indirect arguments.
+    auto info = CoercionInfo::indirectArgument(/*useByval=*/false);
+    if (getTypeABIAlign(type) < 16)
+      info.indirectAlign = 16;
+    return info;
+  }
+
+  CoercionInfo classifyArgumentType(mlir::Type type, mlir::Location,
+                                    bool) const override {
+    return classify(type, /*isReturn=*/false);
+  }
+
+  CoercionInfo classifyReturnType(mlir::Type type,
+                                  mlir::Location) const override {
+    return classify(type, /*isReturn=*/true);
+  }
+};
+} // namespace
 
 std::unique_ptr<CABIInfo>
 M::KGEN::createCABIInfo(const llvm::Triple &triple, mlir::MLIRContext *ctx,
@@ -256,6 +304,8 @@ M::KGEN::createCABIInfo(const llvm::Triple &triple, mlir::MLIRContext *ctx,
 
   switch (arch) {
   case llvm::Triple::x86_64:
+    if (triple.isOSWindows())
+      return std::make_unique<Win64ABIInfo>(ctx, typeConverter);
     // x86-64: Use System V AMD64 ABI (Linux, macOS, BSD)
     return std::make_unique<SystemVABIInfo>(ctx, typeConverter);
 

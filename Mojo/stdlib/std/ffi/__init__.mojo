@@ -107,8 +107,7 @@ targets today."""
 comptime c_ulong = Scalar[_c_long_dtype[unsigned=True]()]
 """C `unsigned long` type.
 
-The C `unsigned long` type is typically a 64-bit integer on commonly used
-targets today."""
+Like `long`, this is 32 bits on Windows and 64 bits on LP64 targets."""
 
 comptime c_ulong_long = Scalar[_c_long_long_dtype[unsigned=True]()]
 """C `unsigned long long` type.
@@ -191,8 +190,8 @@ def _c_long_dtype[unsigned: Bool = False]() -> DType:
     ):
         # LP64: long is 64-bit on 64-bit systems (e.g. x86_64 or aarch64)
         return DType.uint64 if unsigned else DType.int64
-    elif is_32bit():
-        # ILP32: long is 32-bit on 32-bit systems (e.g. x86 or RISC-V 32bit)
+    elif is_32bit() or CompilationTarget.is_windows():
+        # Both ILP32 and Windows LLP64 use 32-bit long.
         return DType.uint32 if unsigned else DType.int32
     else:
         comptime assert False, "size of C `long` is unknown on this target"
