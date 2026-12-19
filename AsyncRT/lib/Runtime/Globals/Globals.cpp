@@ -11,7 +11,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
-// The TSan build uses the system allocator; see RuntimeGlobalsTSan in
+// Windows and the TSan build use the system allocator; see RuntimeGlobalsTSan in
 // AsyncRT/BUILD.bazel.
 // NOTE: We use the legacy tcmalloc on macOS only because the modern tcmalloc
 // doesn't support it
@@ -35,7 +35,7 @@
 
 using namespace M::AsyncRT;
 
-[[maybe_unused]] MODULAR_CXX_EXPORT std::atomic<ssize_t>
+[[maybe_unused]] MODULAR_CXX_EXPORT std::atomic<std::ptrdiff_t>
     M::AsyncRT::Globals::totalAllocatedAsyncValues{0};
 
 MODULAR_CXX_EXPORT CompactCPUDevicePtr &

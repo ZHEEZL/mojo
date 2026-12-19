@@ -141,11 +141,14 @@ modular_shared_library(
     # under lib/tsan/ with the same SONAME, so `mojo build --sanitize thread`
     # swaps it in through an rpath.
     local_defines = select({
+        # The bundled TCMalloc implementations target Linux and macOS only.
+        "@platforms//os:windows": ["ASYNCRT_TSAN_SYSTEM_MALLOC=1"],
         "//:tsan_linux": ["ASYNCRT_TSAN_SYSTEM_MALLOC=1"],
         "//conditions:default": ["ASYNCRT_TSAN_SYSTEM_MALLOC=0"],
     }),
     output_name = "AsyncRTRuntimeGlobals",
     shared_lib_name = select({
+        "@platforms//os:windows": "AsyncRTRuntimeGlobals.dll",
         "//:tsan_linux": "tsan/libAsyncRTRuntimeGlobals.so",
         "//conditions:default": "libAsyncRTRuntimeGlobals.so",
     }),
@@ -195,6 +198,7 @@ modular_shared_library(
         "//Support:TypeID",
         "@llvm-project//llvm:Support",
     ] + select({
+        "@platforms//os:windows": [],
         "//:tsan_linux": [],
         "//conditions:default": [
             "//bazel/internal:tcmalloc_numa_aware",
