@@ -35,11 +35,13 @@
 
 #include "Support/LLVMForwardDecls.h"
 #include "Support/LogicalResult.h"
+#ifndef _WIN32
 #include "client/annotation.h"
 #include "client/crash_report_database.h"
 #include "client/crashpad_client.h"
 #include "client/settings.h"
 #include "client/simulate_crash.h" // IWYU pragma: keep (CRASHPAD_SIMULATE_CRASH)
+#endif
 
 #ifdef __APPLE__
 #include <mach/exception_types.h>
@@ -56,6 +58,27 @@
 #endif
 
 using namespace M;
+
+std::filesystem::path
+M::getCrashDatabasePath(const std::filesystem::path &dataFolder) {
+  return dataFolder / "crashdb";
+}
+
+#ifdef _WIN32
+// The Windows build leaves exception handling to the host. LLVM diagnostics
+// still go to stderr through the common handler below.
+ErrorOr<std::filesystem::path> M::getCrashpadHandlerPath(Config *) {
+  return Error("Crashpad is disabled in this Windows build");
+}
+
+void M::initCrashpadForProgram(StringRef, StringRef, StringRef, StringRef,
+                               Config *) {}
+void M::suspendCrashReporting() {}
+void M::resumeCrashReporting() {}
+void M::generateNonFatalDump() {
+  std::fputs("Crash dumps are unavailable in this Windows build.\n", stderr);
+}
+#else
 
 static constexpr llvm::StringLiteral kHandlerProgramName =
     "modular-crashpad-handler";
@@ -98,11 +121,6 @@ static void setCrashSignalActions(const CrashSignalActions &actions) {
     sigaction(kCrashSignals[i], &actions[i], nullptr);
 }
 #endif
-
-std::filesystem::path
-M::getCrashDatabasePath(const std::filesystem::path &dataFolder) {
-  return dataFolder / "crashdb";
-}
 
 ErrorOr<std::filesystem::path> M::getCrashpadHandlerPath(Config *settings) {
   StringRef program("");
@@ -245,13 +263,18 @@ namespace {
 crashpad::StringAnnotation<4096> llvmFatalAnnotation{"llvm_fatal_message"};
 } // namespace
 
+void M::generateNonFatalDump() { CRASHPAD_SIMULATE_CRASH(); }
+#endif // _WIN32
+
 // Parallel compilation threads can race here; the last writer wins.
 static void llvmFatalErrorHandler(void *, const char *reason, bool) {
+#ifndef _WIN32
   {
     static std::mutex llvmFatalMutex;
     std::lock_guard<std::mutex> lock(llvmFatalMutex);
     llvmFatalAnnotation.Set(reason);
   }
+#endif
 
   // LLVM prints nothing itself once a handler is installed. One write, so a
   // concurrent thread cannot split the line, and not through llvm::errs(),
@@ -270,5 +293,3 @@ void M::installLLVMFatalErrorHandler() {
     llvm::install_fatal_error_handler(llvmFatalErrorHandler);
   });
 }
-
-void M::generateNonFatalDump() { CRASHPAD_SIMULATE_CRASH(); }

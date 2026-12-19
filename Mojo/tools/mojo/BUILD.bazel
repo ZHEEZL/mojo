@@ -181,13 +181,17 @@ modular_cc_binary(
 modular_cc_binary(
     name = "mojo-full",
     data = [
-        "//Mojo:MojoLLDB",
-        "//Mojo:gdb-server",
-        "//Mojo:mojo-lldb",
         "//Mojo/tools/mojo-repl-entry-point",
-        "@llvm-project//lldb:lldb-argdumper",
         "@llvm-project//llvm:llvm-symbolizer",
-    ],
+    ] + select({
+        "@platforms//os:windows": [],
+        "//conditions:default": [
+            "//Mojo:MojoLLDB",
+            "//Mojo:gdb-server",
+            "//Mojo:mojo-lldb",
+            "@llvm-project//lldb:lldb-argdumper",
+        ],
+    }),
     dynamic_deps = _MOJO_DYNAMIC_DEPS,
     env = {
         "MODULAR_CRASH_REPORTING_ENABLED": "0",

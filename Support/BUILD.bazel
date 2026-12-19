@@ -425,9 +425,11 @@ modular_cc_library(
         ":Configuration",
         ":SymbolExport",
         "//Config",
-        "@crashpad//:client",
         "@llvm-project//llvm:Support",
-    ],
+    ] + select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["@crashpad//:client"],
+    }),
 )
 
 modular_cc_library(
