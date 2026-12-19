@@ -33,6 +33,11 @@ def _load_libc() raises -> OwnedDLHandle:
         return OwnedDLHandle("libc.so")  # musl / BSD
     elif CompilationTarget.is_macos():
         return OwnedDLHandle("/usr/lib/system/libsystem_c.dylib")
+    elif CompilationTarget.is_windows():
+        try:
+            return OwnedDLHandle("ucrtbase.dll")
+        except:
+            return OwnedDLHandle("msvcrt.dll")
     else:
         comptime assert False, "libc discovery not implemented for platform"
 
@@ -41,8 +46,8 @@ def _load_libm() raises -> OwnedDLHandle:
     """Loads libm (math functions) from the standard location for this
     platform.
 
-    On glibc, math lives in libm.so.6. On macOS and musl, math symbols
-    are folded into libc, so we fall back to `_load_libc` there.
+    On glibc, math lives in libm.so.6. On macOS, musl, and Windows, math
+    symbols are folded into libc, so we fall back to `_load_libc` there.
     """
     comptime if CompilationTarget.is_linux():
         try:
@@ -52,8 +57,16 @@ def _load_libm() raises -> OwnedDLHandle:
         # musl folds math into libc.
         return _load_libc()
     else:
-        # On macOS, math symbols are available through libSystem / libc.
+        # On macOS and Windows, math symbols are available through libc.
         return _load_libc()
+
+
+def _getpid_symbol() -> String:
+    """Returns the libc process ID symbol name for this platform."""
+    comptime if CompilationTarget.is_windows():
+        return String("_getpid")
+    else:
+        return String("getpid")
 
 
 # ===----------------------------------------------------------------------=== #
@@ -72,6 +85,10 @@ def test_owned_dlhandle_invalid_path_obj() raises:
 
 
 def test_owned_dlhandle_load_valid_library() raises:
+    comptime if CompilationTarget.is_windows():
+        var lib = OwnedDLHandle("kernel32.dll")
+        assert_true(lib.__bool__(), "Library handle should be valid")
+        return
     try:
         # Try common locations for libc
         var lib = OwnedDLHandle("libc.so.6")  # Linux
@@ -94,6 +111,17 @@ def test_owned_dlhandle_load_valid_library() raises:
 
 
 def test_owned_dlhandle_check_symbol() raises:
+    comptime if CompilationTarget.is_windows():
+        var lib = OwnedDLHandle("kernel32.dll")
+        assert_true(
+            lib.check_symbol("GetProcAddress"),
+            "GetProcAddress should exist in kernel32",
+        )
+        assert_true(
+            lib.check_symbol("LoadLibraryW"),
+            "LoadLibraryW should exist in kernel32",
+        )
+        return
     try:
         var lib = OwnedDLHandle("libc.so.6")
         # Common C library functions that should exist
@@ -112,6 +140,15 @@ def test_owned_dlhandle_check_symbol() raises:
 
 def test_owned_dlhandle_borrow() raises:
     """Test that borrow() returns a valid DLHandle reference."""
+    comptime if CompilationTarget.is_windows():
+        var lib = _load_libc()
+        var borrowed = lib.borrow()
+        assert_true(borrowed.__bool__(), "Borrowed handle should be valid")
+        assert_true(
+            borrowed.check_symbol("malloc"),
+            "Borrowed handle should access symbols",
+        )
+        return
     try:
         var lib = OwnedDLHandle("libc.so.6")
         var borrowed = lib.borrow()
@@ -151,6 +188,9 @@ def test_owned_dlhandle_get_symbol_missing() raises:
         )
         assert_true(not result, "Missing symbol should return None")
 
+    comptime if CompilationTarget.is_windows():
+        _test_with_lib(_load_libc())
+        return
     try:
         _test_with_lib(OwnedDLHandle("libc.so.6"))
     except:
@@ -171,9 +211,12 @@ def test_owned_dlhandle_get_symbol_found() raises:
     """Test that get_symbol returns a value for an existing symbol."""
 
     def _test_with_lib(lib: OwnedDLHandle) raises:
-        var result = lib.get_symbol[NoneType]("printf")
+        var result = lib.get_symbol[NoneType]("malloc")
         assert_true(Bool(result), "Existing symbol should return a value")
 
+    comptime if CompilationTarget.is_windows():
+        _test_with_lib(_load_libc())
+        return
     try:
         _test_with_lib(OwnedDLHandle("libc.so.6"))
     except:
@@ -194,13 +237,13 @@ def test_owned_dlhandle_get_function_keepalive() raises:
     """Inline resolve and call with no later use of the handle."""
     var lib = _load_libc()
     # Inline resolve + call, no subsequent use of `lib`.
-    var pid = lib.get_function[Int32]("getpid")()
+    var pid = lib.get_function[Int32](_getpid_symbol())()
     assert_true(pid > 0, "getpid should return a positive pid")
 
 
 def test_owned_dlhandle_get_function_stored_callable() raises:
     var lib = _load_libc()
-    var getpid_fn = lib.get_function[Int32]("getpid")
+    var getpid_fn = lib.get_function[Int32](_getpid_symbol())
     assert_true(getpid_fn() > 0, "call 1")
     assert_true(getpid_fn() > 0, "call 2")
     assert_true(getpid_fn() > 0, "call 3")
@@ -210,10 +253,10 @@ def test_owned_dlhandle_get_function_multiple_inline_calls() raises:
     """Resolves and calls the same symbol inline, without binding the returned
     callable to a variable."""
     var lib = _load_libc()
-    _ = lib.get_function[Int32]("getpid")()
-    _ = lib.get_function[Int32]("getpid")()
-    _ = lib.get_function[Int32]("getpid")()
-    _ = lib.get_function[Int32]("getpid")()
+    _ = lib.get_function[Int32](_getpid_symbol())()
+    _ = lib.get_function[Int32](_getpid_symbol())()
+    _ = lib.get_function[Int32](_getpid_symbol())()
+    _ = lib.get_function[Int32](_getpid_symbol())()
 
 
 def test_owned_dlhandle_get_function_with_args() raises:
@@ -346,8 +389,8 @@ def test_owned_dlhandle_automatic_cleanup() raises:
     @inline(.always)
     def create_and_destroy_handle():
         try:
-            var lib = OwnedDLHandle("libc.so.6")
-            _ = lib.check_symbol("printf")
+            var lib = _load_libc()
+            _ = lib.check_symbol("malloc")
             # lib will be automatically closed here when it goes out of scope
         except:
             pass
@@ -362,6 +405,78 @@ def test_owned_dlhandle_destroy_null_handle() raises:
     var null_handle = OwnedDLHandle(unsafe_uninitialized=True)
     assert_false(null_handle, "uninitialized handle should be null")
     null_handle^.__deinit__()  # must not `dlclose(NULL)`
+
+
+def test_windows_dlhandle_load_and_resolve() raises:
+    comptime if CompilationTarget.is_windows():
+        var lib = OwnedDLHandle("kernel32.dll")
+        assert_true(lib.__bool__(), "kernel32 handle should be valid")
+        assert_true(
+            lib.check_symbol("GetCurrentProcessId"),
+            "GetCurrentProcessId should exist in kernel32",
+        )
+        assert_false(
+            lib.check_symbol("mojo_missing_symbol_xyz"),
+            "missing symbol should not exist",
+        )
+        var get_pid_fn = lib.get_function[UInt32]("GetCurrentProcessId")
+        assert_true(get_pid_fn() > 0, "process id should be positive")
+        var pid_symbol = lib.get_symbol[NoneType]("GetCurrentProcessId")
+        assert_true(Bool(pid_symbol), "get_symbol should find the symbol")
+        var missing = lib.get_symbol[NoneType]("mojo_missing_symbol_xyz")
+        assert_false(Bool(missing), "missing symbol should return None")
+
+
+def test_windows_dlhandle_pathlike_and_lifetime() raises:
+    comptime if CompilationTarget.is_windows():
+        for _ in range(3):
+            var lib = OwnedDLHandle(Path("kernel32.dll"))
+            assert_true(
+                lib.__bool__(), "PathLike kernel32 handle should be valid"
+            )
+            var borrowed = lib.borrow()
+            assert_true(borrowed.__bool__(), "borrowed handle should be valid")
+            assert_true(
+                borrowed.check_symbol("FreeLibrary"),
+                "borrowed handle should resolve symbols",
+            )
+
+
+def test_windows_dlhandle_global_handle() raises:
+    comptime if CompilationTarget.is_windows():
+        var lib = OwnedDLHandle()
+        assert_true(lib.__bool__(), "global symbol handle should be valid")
+        var borrowed = lib.borrow()
+        assert_true(
+            borrowed.__bool__(), "borrowed global handle should be valid"
+        )
+
+
+def test_windows_dlhandle_error_message() raises:
+    comptime if CompilationTarget.is_windows():
+        var caught_error = False
+        try:
+            _ = OwnedDLHandle("C:\\mojo_missing_dir\\missing_library.dll")
+        except e:
+            caught_error = True
+            var message = String(e)
+            assert_true(
+                "dlopen failed" in message,
+                "error message should include the operation",
+            )
+            assert_true(
+                len(message) > len("dlopen failed:"),
+                "error message should include the Win32 error description",
+            )
+        assert_true(caught_error, "loading a missing library should fail")
+
+
+def test_windows_dlhandle_unicode_path() raises:
+    comptime if CompilationTarget.is_windows():
+        with assert_raises(contains="dlopen failed"):
+            _ = OwnedDLHandle("C:\\mojo_测试_目录\\missing.dll")
+        with assert_raises(contains="dlopen failed"):
+            _ = OwnedDLHandle(Path("C:\\mojo_测试_目录\\missing.dll"))
 
 
 def main() raises:

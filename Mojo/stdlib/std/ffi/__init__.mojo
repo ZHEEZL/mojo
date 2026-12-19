@@ -167,6 +167,8 @@ def _get_max_path() -> Int:
         return 4096
     elif CompilationTarget.is_macos():
         return 1024
+    elif CompilationTarget.is_windows():
+        return 260
     # Default POSIX limit
     else:
         return 256
@@ -238,6 +240,259 @@ comptime default_rtld = RTLD.NOW | RTLD.GLOBAL
 @deprecated(use=default_rtld)
 comptime DEFAULT_RTLD = default_rtld
 """Alias for `default_rtld`."""
+
+
+@inline(.always)
+def _windows_get_last_error() -> UInt32:
+    comptime if CompilationTarget.is_windows():
+        return external_call["GetLastError", UInt32]()
+    else:
+        CompilationTarget.unsupported_target_error[operation="GetLastError"]()
+
+
+@inline(.always)
+def _windows_wide_to_utf8(wide: Pointer[UInt16, _], length: Int) -> String:
+    comptime if CompilationTarget.is_windows():
+        comptime CP_UTF8: UInt32 = 65001
+        comptime WC_ERR_INVALID_CHARS: UInt32 = 0x00000080
+        var needed = external_call["WideCharToMultiByte", c_int](
+            CP_UTF8,
+            WC_ERR_INVALID_CHARS,
+            wide,
+            Int32(length),
+            Optional[Pointer[c_char, MutUntrackedOrigin]](),
+            Int32(0),
+            Optional[Pointer[c_char, ImmUntrackedOrigin]](),
+            Optional[Pointer[c_int, ImmUntrackedOrigin]](),
+        )
+        if needed <= 0:
+            return String()
+        var bytes = List[Byte](length=Int(needed), fill=0)
+        var written = external_call["WideCharToMultiByte", c_int](
+            CP_UTF8,
+            WC_ERR_INVALID_CHARS,
+            wide,
+            Int32(length),
+            bytes.unsafe_ptr(),
+            needed,
+            Optional[Pointer[c_char, ImmUntrackedOrigin]](),
+            Optional[Pointer[c_int, ImmUntrackedOrigin]](),
+        )
+        if written <= 0:
+            return String()
+        return String(
+            unsafe_from_utf8=Span(
+                unsafe_ptr=bytes.unsafe_ptr(), length=Int(written)
+            )
+        )
+    else:
+        CompilationTarget.unsupported_target_error[
+            operation="WideCharToMultiByte"
+        ]()
+
+
+def _windows_error_message(error_code: UInt32) -> String:
+    comptime if CompilationTarget.is_windows():
+        comptime FORMAT_MESSAGE_FROM_SYSTEM: UInt32 = 0x00001000
+        comptime FORMAT_MESSAGE_IGNORE_INSERTS: UInt32 = 0x00000200
+        var buffer = List[UInt16](length=1024, fill=0)
+        var length = external_call["FormatMessageW", UInt32](
+            FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+            Optional[Pointer[NoneType, ImmUntrackedOrigin]](),
+            error_code,
+            UInt32(0),
+            buffer.unsafe_ptr(),
+            UInt32(len(buffer)),
+            Optional[Pointer[NoneType, ImmUntrackedOrigin]](),
+        )
+        if length == 0:
+            return String(t"Windows error {error_code}")
+        var message_length = Int(length)
+        while message_length > 0:
+            var last = buffer[message_length - 1]
+            if last == UInt16(10) or last == UInt16(13):
+                message_length -= 1
+            else:
+                break
+        if message_length == 0:
+            return String(t"Windows error {error_code}")
+        var message = _windows_wide_to_utf8(
+            buffer.unsafe_ptr(), message_length
+        )
+        if len(message) == 0:
+            return String(t"Windows error {error_code}")
+        return message^
+    else:
+        CompilationTarget.unsupported_target_error[
+            operation="FormatMessageW"
+        ]()
+
+
+def _windows_utf8_to_wide(
+    text: Optional[ImmPointer[c_char, ImmUntrackedOrigin]]
+) raises -> List[UInt16]:
+    comptime if CompilationTarget.is_windows():
+        comptime CP_UTF8: UInt32 = 65001
+        comptime MB_ERR_INVALID_CHARS: UInt32 = 0x00000008
+        var needed = external_call["MultiByteToWideChar", c_int](
+            CP_UTF8,
+            MB_ERR_INVALID_CHARS,
+            text,
+            Int32(-1),
+            Optional[Pointer[UInt16, MutUntrackedOrigin]](),
+            Int32(0),
+        )
+        if needed <= 0:
+            var error_code = _windows_get_last_error()
+            raise Error(
+                "dlopen failed: path conversion failed: ",
+                _windows_error_message(error_code),
+            )
+        var wide = List[UInt16](length=Int(needed), fill=0)
+        var written = external_call["MultiByteToWideChar", c_int](
+            CP_UTF8,
+            MB_ERR_INVALID_CHARS,
+            text,
+            Int32(-1),
+            wide.unsafe_ptr(),
+            needed,
+        )
+        if written != needed:
+            var error_code = _windows_get_last_error()
+            raise Error(
+                "dlopen failed: path conversion failed: ",
+                _windows_error_message(error_code),
+            )
+        return wide^
+    else:
+        CompilationTarget.unsupported_target_error[
+            operation="MultiByteToWideChar"
+        ]()
+
+
+def _windows_path_has_parent(path: List[UInt16]) -> Bool:
+    comptime if CompilationTarget.is_windows():
+        for i in range(len(path)):
+            var ch = path[i]
+            if ch == UInt16(0):
+                break
+            # A directory separator or drive prefix means the path refers to
+            # a location rather than a bare library name.
+            if ch == UInt16(92) or ch == UInt16(47) or ch == UInt16(58):
+                return True
+        return False
+    else:
+        CompilationTarget.unsupported_target_error[
+            operation="path_has_parent"
+        ]()
+
+
+def _windows_full_path(path: List[UInt16]) raises -> List[UInt16]:
+    comptime if CompilationTarget.is_windows():
+        var needed = external_call["GetFullPathNameW", UInt32](
+            path.unsafe_ptr(),
+            UInt32(0),
+            Optional[Pointer[UInt16, MutUntrackedOrigin]](),
+            Optional[Pointer[NoneType, ImmUntrackedOrigin]](),
+        )
+        if needed == 0:
+            var error_code = _windows_get_last_error()
+            raise Error(
+                "dlopen failed: path resolution failed: ",
+                _windows_error_message(error_code),
+            )
+        var full_path = List[UInt16](length=Int(needed), fill=0)
+        var written = external_call["GetFullPathNameW", UInt32](
+            path.unsafe_ptr(),
+            needed,
+            full_path.unsafe_ptr(),
+            Optional[Pointer[NoneType, ImmUntrackedOrigin]](),
+        )
+        if written == 0:
+            var error_code = _windows_get_last_error()
+            raise Error(
+                "dlopen failed: path resolution failed: ",
+                _windows_error_message(error_code),
+            )
+        return full_path^
+    else:
+        CompilationTarget.unsupported_target_error[
+            operation="GetFullPathNameW"
+        ]()
+
+
+@inline(.always)
+def _windows_get_proc_address[T: AnyType](
+    handle: Optional[Pointer[NoneType, MutUntrackedOrigin]],
+    name: ImmPointer[c_char, _],
+) -> Optional[Pointer[T, MutUntrackedOrigin]]:
+    comptime if CompilationTarget.is_windows():
+        return external_call[
+            "GetProcAddress", Optional[Pointer[T, MutUntrackedOrigin]]
+        ](handle, name)
+    else:
+        CompilationTarget.unsupported_target_error[
+            operation="GetProcAddress"
+        ]()
+
+
+@inline(.always)
+def _windows_load_library(
+    path: Optional[ImmPointer[c_char, ImmUntrackedOrigin]]
+) raises -> Optional[Pointer[NoneType, MutUntrackedOrigin]]:
+    comptime if CompilationTarget.is_windows():
+        if not path:
+            # Equivalent to `dlopen(nullptr, flags)`: obtain a handle to the
+            # main executable without changing the loader search path. This
+            # increments the module reference count, so `FreeLibrary` remains
+            # balanced when the handle is closed.
+            var handle = Optional[Pointer[NoneType, MutUntrackedOrigin]]()
+            var result = external_call["GetModuleHandleExW", c_int](
+                UInt32(0),
+                Optional[Pointer[UInt16, ImmUntrackedOrigin]](),
+                Pointer(to=handle),
+            )
+            if result == 0:
+                var error_code = _windows_get_last_error()
+                raise Error(
+                    "dlopen failed: ", _windows_error_message(error_code)
+                )
+            return handle
+        var wide_path = _windows_utf8_to_wide(path)
+        comptime LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: UInt32 = 0x00001000
+        comptime LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: UInt32 = 0x00000100
+        var flags: UInt32 = LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
+        var handle: Optional[Pointer[NoneType, MutUntrackedOrigin]]
+        if _windows_path_has_parent(wide_path):
+            var full_path = _windows_full_path(wide_path)
+            flags |= LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+            handle = external_call[
+                "LoadLibraryExW",
+                Optional[Pointer[NoneType, MutUntrackedOrigin]],
+            ](
+                full_path.unsafe_ptr(),
+                Optional[Pointer[NoneType, ImmUntrackedOrigin]](),
+                flags,
+            )
+        else:
+            handle = external_call[
+                "LoadLibraryExW",
+                Optional[Pointer[NoneType, MutUntrackedOrigin]],
+            ](
+                wide_path.unsafe_ptr(),
+                Optional[Pointer[NoneType, ImmUntrackedOrigin]](),
+                flags,
+            )
+        if not handle:
+            var error_code = _windows_get_last_error()
+            raise Error(
+                "dlopen failed: ", _windows_error_message(error_code)
+            )
+        return handle
+    else:
+        CompilationTarget.unsupported_target_error[
+            operation="LoadLibraryExW"
+        ]()
 
 
 @fieldwise_init
@@ -680,16 +935,20 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
     def _dlopen(
         file: Optional[ImmPointer[c_char, ImmUntrackedOrigin]], flags: Int
     ) raises -> _DLHandle:
-        var handle = dlopen(file, Int32(flags))
-        if not handle:
-            var error_message = dlerror()
-            var message = StringSpan(
-                unsafe_from_utf8=CStringSpan(
-                    unsafe_from_ptr=error_message.value().as_imm()
-                )
-            ) if error_message else {}
-            raise Error("dlopen failed: ", message)
-        return _DLHandle(handle)
+        comptime if CompilationTarget.is_windows():
+            # The Windows loader has no equivalent of the POSIX RTLD flags.
+            return _DLHandle(_windows_load_library(file))
+        else:
+            var handle = dlopen(file, Int32(flags))
+            if not handle:
+                var error_message = dlerror()
+                var message = StringSpan(
+                    unsafe_from_utf8=CStringSpan(
+                        unsafe_from_ptr=error_message.value().as_imm()
+                    )
+                ) if error_message else {}
+                raise Error("dlopen failed: ", message)
+            return _DLHandle(handle)
 
     def check_symbol(self, var name: String) -> Bool:
         """Checks that the symbol exists in the dynamic library.
@@ -700,12 +959,18 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
         Returns:
             `True` if the symbol exists.
         """
-        var opaque_function_ptr = dlsym(
-            self.handle,
-            name.as_c_string_span().ptr(),
-        )
-
-        return Bool(opaque_function_ptr)
+        comptime if CompilationTarget.is_windows():
+            return Bool(
+                _windows_get_proc_address[NoneType](
+                    self.handle, name.as_c_string_span().ptr()
+                )
+            )
+        else:
+            var opaque_function_ptr = dlsym(
+                self.handle,
+                name.as_c_string_span().ptr(),
+            )
+            return Bool(opaque_function_ptr)
 
     def close(mut self):
         """Unloads the associated dynamic library.
@@ -718,7 +983,10 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
             lifetime.
         """
         if self.handle:
-            _ = dlclose(self.handle)
+            comptime if CompilationTarget.is_windows():
+                _ = external_call["FreeLibrary", c_int](self.handle)
+            else:
+                _ = dlclose(self.handle)
         self.handle = {}
 
     def __bool__(self) -> Bool:
@@ -838,35 +1106,45 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
             cstr_name,
         )
 
-        # Follow the dance described in
-        # https://man7.org/linux/man-pages/man3/dlsym.3.html to distinguish
-        # a symbol that was not found from a symbol whose value is NULL:
-        #
-        # 1. Clear any old error with dlerror()
-        # 2. Call dlsym()
-        # 3. Call dlerror() again — if it returns non-NULL, an error occurred
-
-        # Clear any pre-existing error.
-        _ = dlerror()
-
-        var res: Optional[Pointer[T, MutUntrackedOrigin]] = dlsym[T](
-            self.handle, cstr_name.ptr()
-        )
-
-        if not res:
-            # Result is NULL — check if it's an error or a valid NULL symbol.
-            var err = dlerror()
-            if err:
-                # Symbol lookup failed.
+        comptime if CompilationTarget.is_windows():
+            var res = _windows_get_proc_address[T](
+                self.handle, cstr_name.ptr()
+            )
+            if not res:
                 return None
+            return res
+        else:
+            # Follow the dance described in
+            # https://man7.org/linux/man-pages/man3/dlsym.3.html to distinguish
+            # a symbol that was not found from a symbol whose value is NULL:
 
-            # Symbol is validly NULL (unusual but possible per dlsym docs).
-            # Abort rather than returning a null pointer wrapped in Some,
-            # which would be misleading. Callers who need to handle NULL
-            # symbols should specify a nullable pointer as `T`.
-            abort(t"symbol resolved to NULL: {cstr_name}")
+            # 1. Clear any old error with dlerror()
+            # 2. Call dlsym()
+            # 3. Call dlerror() again — if it returns non-NULL, an error
+            #    occurred
 
-        return res
+            # Clear any pre-existing error.
+            _ = dlerror()
+
+            var res: Optional[Pointer[T, MutUntrackedOrigin]] = dlsym[T](
+                self.handle, cstr_name.ptr()
+            )
+
+            if not res:
+                # Result is NULL — check if it's an error or a valid NULL
+                # symbol.
+                var err = dlerror()
+                if err:
+                    # Symbol lookup failed.
+                    return None
+
+                # Symbol is validly NULL (unusual but possible per dlsym docs).
+                # Abort rather than returning a null pointer wrapped in Some,
+                # which would be misleading. Callers who need to handle NULL
+                # symbols should specify a nullable pointer as `T`.
+                abort(t"symbol resolved to NULL: {cstr_name}")
+
+            return res
 
     @inline(.always)
     def call[
