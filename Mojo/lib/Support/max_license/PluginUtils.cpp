@@ -16,7 +16,11 @@
 
 #include "llvm/ADT/STLExtras.h"
 
+#ifdef _WIN32
+#include "Mojo/Support/WindowsPlugin.h"
+#else
 #include <dlfcn.h>
+#endif
 #include <string>
 
 using namespace M;
@@ -26,6 +30,21 @@ using namespace KGEN;
 // Plugin
 //===----------------------------------------------------------------------===//
 
+#ifdef _WIN32
+void *M::KGEN::lookupPluginSymbol(void *handle, const char *name) {
+  return reinterpret_cast<void *>(
+      GetProcAddress(static_cast<HMODULE>(handle), name));
+}
+
+Plugin::Plugin(const std::string &path) : soPath(path) {
+  handle = loadWindowsPlugin(path);
+}
+
+Plugin::~Plugin() {
+  if (handle)
+    FreeLibrary(static_cast<HMODULE>(handle));
+}
+#else
 Plugin::Plugin(const std::string &path)
     : handle(dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL)), soPath(path) {}
 
@@ -33,6 +52,7 @@ Plugin::~Plugin() {
   if (handle)
     dlclose(handle);
 }
+#endif
 
 bool Plugin::isLoaded() const { return handle != nullptr; }
 
@@ -51,13 +71,17 @@ PluginManager::PluginManager() {
     return;
 
   // When neither MODULAR_COMPILER_PLUGINS nor `mojo_plugin_paths` names a
-  // plugin, dlopen looks up the default name on the library path.
-  for (const std::string &path :
-       config->getPluginPaths("libmojo-compiler-plugin.so")) {
+  // plugin, use the platform loader's default search path.
+#ifdef _WIN32
+  constexpr auto defaultName = "mojo-compiler-plugin.dll";
+#else
+  constexpr auto defaultName = "libmojo-compiler-plugin.so";
+#endif
+  for (const std::string &path : config->getPluginPaths(defaultName)) {
     auto plugin = std::make_unique<Plugin>(path);
     if (!plugin->isLoaded())
       continue;
-    // A file named both ways dlopens to one handle. A second Plugin for it
+    // A file named both ways can resolve to one handle. A second Plugin for it
     // would contribute its target twice.
     if (llvm::any_of(plugins, [&](const std::unique_ptr<Plugin> &loaded) {
           return loaded->getHandle() == plugin->getHandle();

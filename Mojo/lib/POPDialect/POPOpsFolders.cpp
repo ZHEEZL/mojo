@@ -28,7 +28,7 @@
 #include "llvm/Support/MathExtras.h"
 #include <limits>
 #include <mlir/IR/Diagnostics.h>
-#include <unistd.h>
+#include <cstddef>
 
 using namespace M;
 using namespace KGEN;
@@ -290,7 +290,7 @@ LogicalResult DivOp::canonicalize(DivOp op, PatternRewriter &b) {
     return b.notifyMatchFailure(op, "rhs values are not positive power of 2");
   }
 
-  ssize_t intWidth = dtype->getWidthInBits();
+  std::ptrdiff_t intWidth = dtype->getWidthInBits();
   if (dtype->isIndex() || dtype->isUIndex()) {
     TargetInfoAttr target = lookupTargetInfo(op);
     if (!target)
@@ -753,8 +753,8 @@ static OpFoldResult reshape(SIMDAttr operand, KGENDType inputDType,
     return {};
 
   // The reshape is invalid.  Bool has 1 bit of data despite 8-bit storage.
-  ssize_t outWidth = outputDType.isBool() ? 1 : outputDType.getWidthInBits();
-  ssize_t inWidth = inputDType.isBool() ? 1 : inputDType.getWidthInBits();
+  std::ptrdiff_t outWidth = outputDType.isBool() ? 1 : outputDType.getWidthInBits();
+  std::ptrdiff_t inWidth = inputDType.isBool() ? 1 : inputDType.getWidthInBits();
   if (inSize * inWidth != outSize * outWidth)
     return {};
 
@@ -1022,8 +1022,8 @@ LogicalResult CastOp::canonicalize(CastOp op, PatternRewriter &b) {
       intermediateType->isIntLike() != outType->isIntLike())
     return b.notifyMatchFailure(loc, "not all types are known or supported");
 
-  auto getWidthInBits = [&](KGENDType type) -> ssize_t {
-    if (ssize_t width = type.getWidthInBits(); width != -1)
+  auto getWidthInBits = [&](KGENDType type) -> std::ptrdiff_t {
+    if (std::ptrdiff_t width = type.getWidthInBits(); width != -1)
       return width;
     if (!type.isIndex() && !type.isUIndex())
       return -1;
@@ -1033,9 +1033,9 @@ LogicalResult CastOp::canonicalize(CastOp op, PatternRewriter &b) {
     return targetInfo.resolveIndexBitWidth();
   };
 
-  ssize_t inWidth = getWidthInBits(*inType);
-  ssize_t intermediateWidth = getWidthInBits(*intermediateType);
-  ssize_t outWidth = getWidthInBits(*outType);
+  std::ptrdiff_t inWidth = getWidthInBits(*inType);
+  std::ptrdiff_t intermediateWidth = getWidthInBits(*intermediateType);
+  std::ptrdiff_t outWidth = getWidthInBits(*outType);
 
   if (inWidth == -1 || intermediateWidth == -1 || outWidth == -1)
     return b.notifyMatchFailure(loc, "bitwidths of types are unknown");

@@ -21,21 +21,34 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 
+#ifndef _WIN32
 #include <dlfcn.h>
+#endif
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace M::KGEN {
 
+#ifdef _WIN32
+MODULAR_CXX_EXPORT void *lookupPluginSymbol(void *handle, const char *name);
+#endif
+
 /// Resolves `symbolName` in the loaded plugin `hdl` as a `FnType`.
 template <typename FnType>
 ErrorOr<FnType> getFunction(void *hdl, llvm::StringRef symbolName) {
+#ifdef _WIN32
+  auto fnPtr = reinterpret_cast<FnType>(
+      lookupPluginSymbol(hdl, symbolName.str().c_str()));
+  if (!fnPtr)
+    return Error(llvm::StringRef("failed to resolve ") + symbolName);
+#else
   auto fnPtr = reinterpret_cast<FnType>(dlsym(hdl, symbolName.str().c_str()));
   if (!fnPtr) {
     return Error(llvm::StringRef("failed to resolve ") + symbolName +
                  dlerror());
   }
+#endif
   return fnPtr;
 }
 

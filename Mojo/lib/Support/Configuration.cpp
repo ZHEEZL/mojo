@@ -81,7 +81,9 @@ void MojoConfig::getParserImportPaths(SmallVectorImpl<StringRef> &paths) {
 }
 
 static constexpr StringLiteral getLibExtension() {
-#ifdef __APPLE__
+#if defined(_WIN32)
+  return ".dll";
+#elif defined(__APPLE__)
   return ".dylib";
 #else
   return ".so";
