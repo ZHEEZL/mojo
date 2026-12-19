@@ -30,7 +30,6 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <sched.h>
 #include <string>
 #include <system_error>
 #include <tuple>
@@ -43,7 +42,6 @@
 #ifdef _WIN32
 #include "llvm/Support/WindowsError.h"
 #if MODULAR_X86_64
-#include <cpuid.h>
 #include <intrin.h>
 #endif // MODULAR_X86_64
 #include <windows.h>

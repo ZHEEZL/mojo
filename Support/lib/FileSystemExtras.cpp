@@ -56,6 +56,16 @@ static std::string errorCodeToString(const llvm::Error &err) {
   return llvm::join(errors.begin(), errors.end(), "\n");
 }
 
+// LLVM filesystem APIs take UTF-8 paths even when the native path is UTF-16.
+static std::string pathForLLVM(const std::filesystem::path &path) {
+#ifdef _WIN32
+  auto bytes = path.u8string();
+  return {reinterpret_cast<const char *>(bytes.data()), bytes.size()};
+#else
+  return path.native();
+#endif
+}
+
 /// Do a file operation under an LLVM file lock - readFileUnderLock and
 /// writeFileUnderLock do almost exactly the same thing, so this keeps the
 /// common code common.
@@ -64,7 +74,7 @@ static ErrorOr<T>
 doLockedFileOperation(const std::filesystem::path &filePath,
                       llvm::function_ref<ErrorOr<T>()> callable) {
   int retries = 0;
-  std::string filePathStr = filePath.string();
+  std::string filePathStr = pathForLLVM(filePath);
 
   // Lock or wait for the file to be able to operate on it.
   while (true) {
@@ -79,7 +89,7 @@ doLockedFileOperation(const std::filesystem::path &filePath,
             std::filesystem::exists(filePath.parent_path(), parentExistsEC);
         std::string ecMsg = errorCodeToString(err);
         std::string parentMsg =
-            "Parent path: " + std::string(filePath.parent_path().c_str()) +
+            "Parent path: " + pathForLLVM(filePath.parent_path()) +
             " exists: " + std::to_string(parentExists);
         if (parentExistsEC) {
           parentMsg +=
@@ -118,7 +128,7 @@ doLockedFileOperation(const std::filesystem::path &filePath,
 ErrorOr<std::filesystem::path> M::writeFileUnderLock(
     const std::filesystem::path &filePath,
     llvm::function_ref<void(llvm::raw_ostream &)> writeContent) {
-  std::string filePathStr = filePath.string();
+  std::string filePathStr = pathForLLVM(filePath);
 
   // A helper function to write the content into the file.
   auto writeFile = [&]() -> ErrorOr<std::filesystem::path> {
@@ -171,7 +181,7 @@ ErrorOrSuccess M::readFileUnderLock(
 ErrorOrSuccess
 M::appendFileUnderLock(const std::filesystem::path &filePath,
                        llvm::function_ref<void(raw_ostream &)> appendContent) {
-  std::string filePathStr = filePath.string();
+  std::string filePathStr = pathForLLVM(filePath);
 
   // A helper function to append to a file.
   auto appendFile = [&]() -> ErrorOr<Detail::Empty> {
@@ -234,7 +244,7 @@ ErrorOr<TempFile> M::writeTempFile(const Twine &model,
     return Error(ec.message());
   path = path / model.str();
 
-  auto tmpFileOr = TempFile::create(path.string());
+  auto tmpFileOr = TempFile::create(pathForLLVM(path));
   if (tmpFileOr.isError())
     return tmpFileOr.takeError();
 
@@ -271,7 +281,7 @@ ErrorOr<TempFile> TempFile::create(StringRef model) {
   int fd;
   SmallString<0> outFilePathVec;
   std::error_code err =
-      llvm::sys::fs::createUniqueFile(path.string(), fd, outFilePathVec);
+      llvm::sys::fs::createUniqueFile(pathForLLVM(path), fd, outFilePathVec);
   if (err)
     return Error(err.message());
 

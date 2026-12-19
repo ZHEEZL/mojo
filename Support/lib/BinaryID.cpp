@@ -28,7 +28,10 @@
 #include <system_error>
 #include <utility>
 
-#if defined(__APPLE__)
+#ifdef _WIN32
+#include "llvm/Support/MemoryBuffer.h"
+#include <windows.h>
+#elif defined(__APPLE__)
 #include <dlfcn.h>
 #include <mach-o/loader.h>
 #include <stdint.h>
@@ -67,7 +70,22 @@ std::string M::getBinaryBuildID() {
   std::string str;
   llvm::raw_string_ostream os(str);
 
-#if defined(__APPLE__)
+#ifdef _WIN32
+  // Release PE images need not contain a CodeView record. Cache the on-disk
+  // image digest once per module so stripped builds have stable IDs too.
+  static const std::string id = [] {
+    auto buffer = llvm::MemoryBuffer::getFile(getBinaryPath());
+    if (!buffer)
+      llvm::report_fatal_error("cannot read the current Windows module");
+    auto digest = llvm::xxh3_128bits(
+        llvm::arrayRefFromStringRef<uint8_t>((*buffer)->getBuffer()));
+    std::array<uint8_t, 16> bytes;
+    memcpy(bytes.data(), &digest.low64, 8);
+    memcpy(bytes.data() + 8, &digest.high64, 8);
+    return llvm::toHex(bytes, /*LowerCase=*/true);
+  }();
+  return id;
+#elif defined(__APPLE__)
   // note: This code can run in a dylib or executable, we need to fetch the
   // address of whichever one it comes from
   Dl_info info;
@@ -133,6 +151,24 @@ std::string M::getBinaryBuildID() {
 }
 
 std::string M::getBinaryPath() {
+#ifdef _WIN32
+  HMODULE module = nullptr;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                              GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCWSTR>(&getBinaryPath), &module))
+    return {};
+  std::wstring file(32768, L'\0');
+  DWORD length = GetModuleFileNameW(module, file.data(), static_cast<DWORD>(file.size()));
+  if (!length || length >= file.size())
+    return {};
+  file.resize(length);
+  std::error_code ec;
+  auto canonical = std::filesystem::canonical(file, ec);
+  if (ec)
+    return {};
+  auto bytes = canonical.u8string();
+  return {reinterpret_cast<const char *>(bytes.data()), bytes.size()};
+#else
   std::string path;
 #if defined(__APPLE__)
   Dl_info info;
@@ -172,4 +208,5 @@ std::string M::getBinaryPath() {
   if (ec)
     return "";
   return canonical.string();
+#endif
 }

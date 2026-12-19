@@ -37,6 +37,7 @@
 #endif // __linux__
 
 #ifdef _MSC_VER
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/WindowsError.h"
 #include <windows.h>
 #endif // _MSC_VER

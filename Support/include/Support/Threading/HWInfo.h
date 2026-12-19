@@ -27,11 +27,11 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <sched.h>
 #include <string>
 #include <vector>
 
 #if defined(__linux__) && (defined(__i386__) || defined(__x86_64__))
+#include <sched.h>
 #define HAVE_LINUX_X86_SYSTEM_INFO 1
 #else
 #define HAVE_LINUX_X86_SYSTEM_INFO 0
