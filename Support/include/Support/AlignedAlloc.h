@@ -47,7 +47,7 @@ MODULAR_CXX_EXPORT void *alignedAlloc(size_t alignment, size_t size);
 inline void alignedFree(void *ptr) { std::free(ptr); }
 #else
 /// alignedFree deallocates a pointer allocated with alignedAlloc.
-void alignedFree(void *ptr);
+MODULAR_CXX_EXPORT void alignedFree(void *ptr);
 #endif
 
 /// Helper alias template that fixes the deleter type to be `alignedFree`.

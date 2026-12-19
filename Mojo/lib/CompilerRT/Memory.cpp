@@ -12,17 +12,26 @@
 //===----------------------------------------------------------------------===//
 
 #include "./Memory.h"
+#ifndef _WIN32
 #include "AsyncRT/Runtime/Globals/Globals.h"
+#endif
 #include "Support/AlignedAlloc.h"
+#if MODULAR_ALLOC_LOGGING
 #include "Support/Log.h"
+#endif
 #include "Support/SymbolExport.h"
 using namespace M;
 
 namespace {
 struct {
+#ifdef _WIN32
+  void *(*alloc)(size_t, size_t) = M::alignedAlloc;
+  void (*free)(void *) = M::alignedFree;
+#else
   void *(*alloc)(size_t alignment,
                  size_t size) = AsyncRT::TCMallocGlobals::tc_new;
   void (*free)(void *ptr) = AsyncRT::TCMallocGlobals::tc_delete;
+#endif
 } constinit static KGEN_Allocators{};
 } // namespace
 
@@ -34,7 +43,7 @@ KGEN_CompilerRT_SetAsanAllocators() {
 /// Returns an alignment allocated memory. If the alignment value is not
 /// positive, then the default alignment is used.
 COMPILERRT_EXPORT COMPILERRT_VISIBILITY_EXPORT void *
-KGEN_CompilerRT_AlignedAlloc(ssize_t alignment, ssize_t size) {
+KGEN_CompilerRT_AlignedAlloc(ptrdiff_t alignment, ptrdiff_t size) {
   if (alignment <= 0)
     alignment = kPreferredMemoryAlignment;
   void *ptr = KGEN_Allocators.alloc(alignment, size);

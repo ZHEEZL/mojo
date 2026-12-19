@@ -12,7 +12,11 @@
 //===----------------------------------------------------------------------===//
 
 #include "Support/AlignedAlloc.h"
+#ifdef _WIN32
+#include <malloc.h>
+#else
 #include "llvm/Support/MathExtras.h"
+#endif
 #include <cassert>
 #include <cstddef>
 #include <cstdlib>
@@ -20,16 +24,14 @@ using namespace M;
 
 /// This is a helper to handle host-specific system alignment functions.
 void *M::alignedAlloc(size_t alignment, size_t size) {
-  assert(llvm::isPowerOf2_64(alignment) && "non-power-of-2 alignment!");
-
 #ifdef _WIN32
   // MSVC runtime doesn't support aligned_alloc(). See
   // https://developercommunity.visualstudio.com/t/c17-stdaligned-alloc%E7%BC%BA%E5%A4%B1/468021#T-N473365
-  if (size == 0)
+  if (size == 0 || alignment == 0 || (alignment & (alignment - 1)))
     return nullptr;
-  size = llvm::alignToPowerOf2(size, alignment);
   return _aligned_malloc(size, alignment);
 #else  // _WIN32
+  assert(llvm::isPowerOf2_64(alignment) && "non-power-of-2 alignment!");
   if (alignment <= 8)
     return std::malloc(size);
   assert(alignment >= sizeof(void *) && "caller already checked");

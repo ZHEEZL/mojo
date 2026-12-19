@@ -16,9 +16,7 @@
 
 #include "Support/SymbolExport.h"
 
-#ifndef _MSC_VER
-#include <unistd.h>
-#endif // _MSC_VER
+#include <stddef.h>
 
 // Set allocators to system memalign/free to support asan
 // this function is NOT thread safe and needs to be called
@@ -29,7 +27,7 @@ KGEN_CompilerRT_SetAsanAllocators();
 /// Returns an alignment allocated memory. If the alignment value is not
 /// positive, then the default alignment is used.
 COMPILERRT_EXPORT COMPILERRT_VISIBILITY_EXPORT void *
-KGEN_CompilerRT_AlignedAlloc(ssize_t alignment, ssize_t size);
+KGEN_CompilerRT_AlignedAlloc(ptrdiff_t alignment, ptrdiff_t size);
 
 /// Frees memory allocated via KGEN_CompilerRT_AlignedAlloc.
 COMPILERRT_EXPORT COMPILERRT_VISIBILITY_EXPORT void
