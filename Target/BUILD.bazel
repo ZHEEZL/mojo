@@ -77,7 +77,10 @@ modular_cc_library(
         "test/PluginTest.cpp",
     ],
     hdrs = ["test/Fixture.h"],
-    copts = ["-Wno-global-constructors"],
+    copts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-Wno-global-constructors"],
+    }),
     visibility = [
         "//MLRT:__subpackages__",
         "//plugins:__subpackages__",
@@ -268,7 +271,10 @@ modular_cc_test(
         "test/CUDAVisibleDevicesTest.cpp",
         "test/Fixture.h",
     ],
-    copts = ["-Wno-global-constructors"],
+    copts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-Wno-global-constructors"],
+    }),
     data = [":CUDAPlugin.so"],
     env = {
         "MODULAR_DRIVER_PLUGINS": "$(rootpath :CUDAPlugin.so)",
@@ -632,7 +638,10 @@ modular_cc_test(
     name = "HostMemoryTest",
     size = "small",
     srcs = ["test/HostMemoryTest.cpp"],
-    copts = ["-Wno-nonportable-include-path"],
+    copts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-Wno-nonportable-include-path"],
+    }),
     deps = [
         ":Support",
         "@llvm-project//llvm:Support",
@@ -643,7 +652,10 @@ modular_cc_test(
     name = "SupportTest",
     size = "small",
     srcs = ["test/SupportTest.cpp"],
-    copts = ["-Wno-nonportable-include-path"],
+    copts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-Wno-nonportable-include-path"],
+    }),
     deps = [
         ":Support",
         "//SDK:HAL",

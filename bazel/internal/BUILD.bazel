@@ -456,7 +456,10 @@ modular_cc_library(
     srcs = ["runtool-shim.cpp"],
     # fix_bazel_paths() is intentionally a constructor — it must run before
     # main() to set MODULAR_HOME and current_path for bazel-run targets.
-    copts = ["-Wno-global-constructors"],
+    copts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-Wno-global-constructors"],
+    }),
     alwayslink = True,
 )
 

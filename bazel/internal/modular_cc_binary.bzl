@@ -99,6 +99,7 @@ def modular_cc_binary(
         extra_env |= {"RUNNING_DIRECTLY": "true"}
         extra_deps += select({
             "//:production_build": [],
+            "@platforms//os:windows": [],
             "//conditions:default": ["//bazel/internal:runtool"],
         })
     if mojo_deps:

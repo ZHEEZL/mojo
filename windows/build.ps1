@@ -13,6 +13,8 @@ if ($env:OS -ne "Windows_NT" -or $env:PROCESSOR_ARCHITECTURE -ne "AMD64") {
 
 Push-Location "$PSScriptRoot/.."
 $oldCache = $env:ZIG_GLOBAL_CACHE_DIR
+$oldVC = $env:BAZEL_VC
+$oldSDK = $env:BAZEL_WINSDK_FULL_VERSION
 try {
     if ($Action -in "TestABI", "TestRuntime") {
         New-Item -ItemType Directory -Force windows/out | Out-Null
@@ -52,11 +54,32 @@ try {
         Write-Output "Passed Clang MSVC IR checks and native Windows C execution."
     } else {
         $flags = @("--lockfile_mode=off", "--enable_bzlmod", "--@llvm-project//lldb:enable_python=false")
+        # Keep large Bazel outputs off the system drive. Reuse any existing
+        # repository cache from the legacy TEMP location when available.
+        $outputRoot = $env:MOJO_WINDOWS_BAZEL_ROOT
+        if (-not $outputRoot) { $outputRoot = "$PSScriptRoot/../.win-tools/bazel-root" }
+        $legacyCache = "$env:TEMP/mjb/cache/repos/v1"
+        if (Test-Path $legacyCache) { $flags += @("--repository_cache=$legacyCache") }
         if ($Action -eq "Analyze") { $flags += @("--nobuild", "--keep_going") }
-        & $Bazel --batch "--output_user_root=$env:TEMP/mjb" --ignore_all_rc_files build //Mojo:mojo @flags
+        # Locate the non-default MSVC installation for Bazel's toolchain
+        # autodetection unless the caller already configured one.
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        if (-not $env:BAZEL_VC -and (Test-Path $vswhere)) {
+            $install = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if ($install) { $env:BAZEL_VC = Join-Path $install VC }
+        }
+        if (-not $env:BAZEL_WINSDK_FULL_VERSION -and (Test-Path "C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0")) {
+            $env:BAZEL_WINSDK_FULL_VERSION = "10.0.26100.0"
+        }
+        # The upstream RC files request C++20 (and are skipped here); MSVC needs
+        # its own spelling of the language-standard flag.
+        $flags += @("--cxxopt=/std:c++20", "--host_cxxopt=/std:c++20")
+        & $Bazel --batch "--output_user_root=$outputRoot" --ignore_all_rc_files build //Mojo:mojo @flags
         if ($LASTEXITCODE) { throw "Bazel $Action failed. See the first error above." }
     }
 } finally {
     $env:ZIG_GLOBAL_CACHE_DIR = $oldCache
+    $env:BAZEL_VC = $oldVC
+    $env:BAZEL_WINSDK_FULL_VERSION = $oldSDK
     Pop-Location
 }

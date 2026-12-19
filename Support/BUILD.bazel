@@ -417,9 +417,10 @@ modular_cc_library(
     name = "CrashReporting",
     srcs = glob(["lib/CrashReporting/*.cpp"]),
     hdrs = glob(["include/Support/CrashReporting/*.h"]),
-    copts = [
-        "-Wno-undef",  # Silence warnings from crashpad headers
-    ],
+    copts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-Wno-undef"],  # Silence warnings from crashpad headers
+    }),
     deps = [
         ":Base",
         ":Configuration",
@@ -738,7 +739,10 @@ modular_cc_library(
     ],
     # TracyRocm.cpp uses a constructor to promote Tracy symbols to RTLD_GLOBAL
     # so that the rocprofiler-sdk plugin can resolve them via dlsym.
-    copts = ["-Wno-global-constructors"],
+    copts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-Wno-global-constructors"],
+    }),
     # Passed as defines so every M_PROFILE_RANGE call site sees the same
     # expansion.
     defines = PROFILING_DEFINES + select({
@@ -824,9 +828,13 @@ MODULAR_TELEMETRY_COPTS = [
     "-DWITH_OTLP_HTTP=ON",
     "-DENABLE_HTTP_SSL_PREVIEW=ON",
     "-DENABLE_OTLP_HTTP_SSL_PREVIEW=ON",
-    "-Wno-global-constructors",  # Avoid errors coming from opentelemetry
-    "-Wno-covered-switch-default",  # Avoid errors coming from opentelemetry
-]
+] + select({
+    "@platforms//os:windows": [],
+    "//conditions:default": [
+        "-Wno-global-constructors",  # Avoid errors coming from opentelemetry
+        "-Wno-covered-switch-default",  # Avoid errors coming from opentelemetry
+    ],
+})
 
 modular_cc_library(
     name = "Telemetry",
