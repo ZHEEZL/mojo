@@ -963,18 +963,16 @@ http_archive(
     url = "https://github.com/astral-sh/uv/releases/download/0.9.7/uv-aarch64-apple-darwin.tar.gz",
 )
 
-bazel_dep(name = "sysroot-jammy-aarch64")
-archive_override(
-    module_name = "sysroot-jammy-aarch64",
+http_archive(
+    name = "sysroot-jammy-aarch64",
     integrity = "sha256-ffQulmT//0z6X+gnh1KMf8P+GriRAzQjpCPlBG0J3KY=",
     urls = [
         "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/sysroot-jammy-aarch64/9/7df42e9664ffff4cfa5fe82787528c7fc3fe1ab891033423a423e5046d09dca6/sysroot-jammy-aarch64.tar.xz",
     ],
 )
 
-bazel_dep(name = "sysroot-jammy-x86_64")
-archive_override(
-    module_name = "sysroot-jammy-x86_64",
+http_archive(
+    name = "sysroot-jammy-x86_64",
     integrity = "sha256-R68NQrIzeWqcwGSzh46MSQ/edMIhSM+WhmFj1gs4xsA=",
     urls = [
         "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/sysroot-jammy-x86_64/9/47af0d42b233796a9cc064b3878e8c490fde74c22148cf96866163d60b38c6c0/sysroot-jammy-x86_64.tar.xz",

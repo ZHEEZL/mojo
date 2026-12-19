@@ -169,3 +169,6 @@ docs/releases/nightly.md
 Mojo/docs/site/releases/nightly.md
 
 .bazelignore
+
+/.win-tools/
+/windows/out/

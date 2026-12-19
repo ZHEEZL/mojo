@@ -1,3 +1,4 @@
+diff --git a/llvm/lib/Target/Hexagon/HexagonPostRAHandleQFP.cpp b/llvm/lib/Target/Hexagon/HexagonPostRAHandleQFP.cpp
 --- a/llvm/lib/Target/Hexagon/HexagonPostRAHandleQFP.cpp
 +++ b/llvm/lib/Target/Hexagon/HexagonPostRAHandleQFP.cpp
 @@ -1134,37 +1134,42 @@
@@ -70,6 +71,8 @@
    }
  }
  
+diff --git a/llvm/test/CodeGen/Hexagon/autohvx/xqf-postra-phi-spill.mir b/llvm/test/CodeGen/Hexagon/autohvx/xqf-postra-phi-spill.mir
+new file mode 100644
 --- /dev/null
 +++ b/llvm/test/CodeGen/Hexagon/autohvx/xqf-postra-phi-spill.mir
 @@ -0,0 +1,106 @@
