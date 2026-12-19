@@ -1,0 +1,16 @@
+--- a/upb_generator/bootstrap_compiler.bzl
++++ b/upb_generator/bootstrap_compiler.bzl
+@@ -142,6 +142,13 @@
+               "=$(location " + _upbc(generator, 0) + ") " + _extra_proto_path +
+               "--" + generator + "_out=bootstrap_stage=1:$(RULEDIR)/stage1 " +
+               " ".join(src_files),
++        cmd_bat = "for %I in (\"$(location //:descriptor_proto_srcs)\") do " +
++                 "\"$(location " + _protoc + ")\" " +
++                 "\"--plugin=protoc-gen-" + generator +
++                 "=$(location " + _upbc(generator, 0) + ")\" " +
++                 "-I\"%~dpI../..\" " +
++                 "\"--" + generator + "_out=bootstrap_stage=1:$(RULEDIR)/stage1\" " +
++                 " ".join(src_files),
+         visibility = _bootstrap_visibility,
+         tools = [
+             _protoc,

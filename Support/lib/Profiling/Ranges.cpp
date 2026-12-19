@@ -69,7 +69,11 @@ thread_local bool gThreadRegistered = false;
 // Weak default: no profiler integration linked. The strong override lives
 // in the host glue; `weak` (not a config define) so a single build of this
 // library serves both kinds of binaries and the wiring is purely link-time.
-__attribute__((weak)) const RangeSink *acquireRangeSink(SinkRequest request) {
+// MSVC has no weak functions. The Windows build links only the default sink.
+#ifndef _MSC_VER
+__attribute__((weak))
+#endif
+const RangeSink *acquireRangeSink(SinkRequest request) {
   (void)request;
   return nullptr;
 }

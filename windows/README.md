@@ -36,7 +36,7 @@ programs on its own.
 Upstream pins a BuildBuddy Bazel distribution without a Windows executable.
 These commands use stock Windows Bazel 9.0.0 and skip the Unix build wrapper
 and its rc files. The first analysis fetches and extracts LLVM and other
-dependencies into a Bazel cache under TEMP. Use a short checkout path.
+dependencies into a Bazel cache on the project drive. Use a short checkout path.
 
 ```powershell
 New-Item -ItemType Directory -Force .win-tools | Out-Null
@@ -51,23 +51,28 @@ if ((Get-FileHash .win-tools/bazel.exe).Hash -ne '463FAEE497DF2913854D8077678413
 The Build action requests compilation of //Mojo:mojo after analysis.
 Both commands are development diagnostics until the native build is complete.
 
-## Current build blockers
+## Native build status
 
-Native Bazel 9.0.0 loads the LLVM overlay and reaches target analysis. The
-last run reported missing Windows selections for the following dependencies.
+Bazel 9.0.0 completed analysis of //Mojo:mojo on x64 Windows with 287
+packages, 29,159 configured targets and one requested target. The Build
+action reaches MSVC compilation. A successful Analyze run executes no
+compiler actions and does not produce mojo.exe.
 
-- //bazel/internal:tcmalloc_numa_aware and tcmalloc_want_numa_aware.
-  AsyncRT RuntimeGlobals still requests the Linux/macOS allocator libraries.
-  Its system allocator option needs a Windows configuration and matching
-  dependency selection. CompilerRT memory tests do not build AsyncRT.
-- @crashpad//:client. The vendored build supports macOS and Linux.
-  The launcher disables crash reporting at run time, but the binary still
-  links the client. A Windows build needs a native backend or a
-  compile-time opt-out.
+The Windows configuration uses the system allocator for AsyncRT globals.
+It omits the unsupported LLDB tools from the launcher and disables Crashpad
+uploads and nonfatal crash dumps. LLVM fatal errors still go to stderr.
+The development launcher skips the Unix runtool initializer, so runtime
+path discovery needs verification once the compiler links.
 
-The Windows entry point disables LLDB Python integration because LLVM's
-dynamic script interpreter configuration excludes Windows. Windows support
-for the rest of the host toolchain, linking, JIT, standard library and
-runtime remains unverified. The first end-to-end acceptance test is to run
-Mojo/examples/hello.mojo with a source-built Windows compiler and execute
-the program again as a standalone PE executable.
+For an end-to-end check, build the compiler, run Mojo/examples/hello.mojo,
+then compile it to a standalone PE executable and run it from a fresh
+PowerShell session. None of those three checks has passed yet.
+
+Build requires Visual Studio C++ Build Tools with an x64 compiler and Windows
+SDK. The tested combination is MSVC 14.44 and SDK 10.0.26100.0. The script
+discovers VC via vswhere and accepts BAZEL_VC and MOJO_WINDOWS_BAZEL_ROOT.
+Run ./windows/build.ps1 Build to resume the incremental build.
+
+The Windows Protobuf bootstrap uses cmd.exe to invoke protoc directly.
+Both plugin.upb and plugin.upb_minitable outputs were generated. The
+standard library Win32 loader tests still require a working Mojo compiler.

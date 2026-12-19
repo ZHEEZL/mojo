@@ -19,7 +19,11 @@ namespace M::Profiling::Detail {
 // integration overrides it with a strong definition (see the header).
 // `weak` (not a config define) so a single build of this library serves
 // both kinds of binaries and the wiring is purely link-time.
-__attribute__((weak)) const ExternalProfilerAnnotationSink *
+// MSVC has no weak functions. The Windows build links only the default sink.
+#ifndef _MSC_VER
+__attribute__((weak))
+#endif
+const ExternalProfilerAnnotationSink *
 acquireExternalProfilerAnnotationSink() {
   return nullptr;
 }

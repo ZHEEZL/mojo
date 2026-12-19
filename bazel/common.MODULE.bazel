@@ -166,6 +166,7 @@ single_version_override(
     patches = [
         # FIXME: `@system_python` is a dev dep, but used in non-dev code
         "//bazel/public-patches:protobuf-dev-dep.patch",
+        "//bazel/public-patches:protobuf-windows-upb.patch",
     ],
 )
 
