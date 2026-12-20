@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("Analyze", "Build", "Stage", "TestABI", "TestRuntime", "TestNative", "TestCompiler")]
+    [ValidateSet("Analyze", "Build", "Stage", "TestABI", "TestRuntime", "TestNative",
+                 "TestCompiler", "TestStdlib", "TestFile", "TestPaths", "TestLinks")]
     [string]$Action = "Analyze",
     [string]$Bazel = "$PSScriptRoot/../.win-tools/bazel.exe",
     [string]$Zig = "$PSScriptRoot/../.win-tools/ziglang/zig.exe",
@@ -26,7 +27,56 @@ try {
         New-Item -ItemType Directory -Force windows/out | Out-Null
         $env:ZIG_GLOBAL_CACHE_DIR = "$PWD/.win-tools/cache"
     }
-    if ($Action -eq "TestCompiler") {
+    if ($Action -eq "TestLinks") {
+        $exe = "$PSScriptRoot/out/native/test_links.exe"
+        & ./windows/mojo.cmd build windows/test_links.mojo -o $exe
+        if ($LASTEXITCODE) { throw "Link test compilation failed" }
+        $dir = New-Item -ItemType Directory -Path "$PSScriptRoot/out/links-$([guid]::NewGuid())"
+        Push-Location $dir.FullName
+        try {
+            $target = New-Item -ItemType Directory -Path target
+            New-Item -ItemType File -Path target/data.txt | Out-Null
+            $junction = New-Item -ItemType Junction -Path junction -Target $target.FullName
+            $symlink = New-Item -ItemType SymbolicLink -Path symlink -Target $target.FullName
+            if ($junction.LinkType -ne "Junction" -or $symlink.LinkType -ne "SymbolicLink") {
+                throw "Incorrect link types in the test fixture"
+            }
+            & $exe
+            if ($LASTEXITCODE) { throw "Windows link test failed" }
+            if (-not (Test-Path -LiteralPath target/data.txt -PathType Leaf)) {
+                throw "Link test lost the target file"
+            }
+        } finally {
+            Pop-Location
+            foreach ($name in "symlink", "junction") {
+                $link = Join-Path $dir.FullName $name
+                $item = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue
+                if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    [IO.Directory]::Delete($link)
+                }
+            }
+            [IO.File]::Delete("$($dir.FullName)/target/data.txt")
+            [IO.Directory]::Delete("$($dir.FullName)/target")
+            [IO.Directory]::Delete($dir.FullName)
+        }
+    } elseif ($Action -in "TestFile", "TestPaths") {
+        $test = if ($Action -eq "TestFile") { "test_file" } else { "test_paths" }
+        $source = "windows/$test.mojo"
+        $exe = "windows/out/native/$test.exe"
+        & ./windows/mojo.cmd run $source
+        if ($LASTEXITCODE) { throw "$test JIT test failed" }
+        & ./windows/mojo.cmd build $source -o $exe
+        if ($LASTEXITCODE) { throw "$test compilation failed" }
+        & $exe
+        if ($LASTEXITCODE) { throw "$test native test failed" }
+    } elseif ($Action -eq "TestStdlib") {
+        $suites = @("sys/test_c_types", "time/test_time", "sys/test_dlhandle", "io/test_io_error")
+        foreach ($suite in $suites) {
+            Write-Output "Running $suite"
+            & ./windows/mojo.cmd run "Mojo/stdlib/test/$suite.mojo"
+            if ($LASTEXITCODE) { throw "$suite failed with code $LASTEXITCODE" }
+        }
+    } elseif ($Action -eq "TestCompiler") {
         $example = "Mojo/examples/hello.mojo"
         $exe = "windows/out/native/hello.exe"
         & ./windows/mojo.cmd build $example -o $exe

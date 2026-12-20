@@ -67,7 +67,7 @@ def test_os_error_write_to() raises:
     var code = ErrNo.ECONNREFUSED
     var operation: StaticString = "connect"
     var cause = String(t"{code} (os error {code.value})")
-    assert_true(cause.startswith("Connection refused (os error "))
+    assert_true(cause.lower().startswith("connection refused (os error "))
     assert_equal(
         String(IOError(errno=code, operation=operation)),
         String(t"{operation}: {cause}"),

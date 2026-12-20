@@ -35,8 +35,16 @@ from std.format._utils import _FlushingWriteBuffer
 from std.os import PathLike as stdPathLike, abort, makedirs
 from std.os import SEEK_SET, SEEK_END
 from std.os.path import dirname
-from std.ffi import c_int, c_ssize_t, external_call
-from std.sys import size_of
+from std.os.os import _windows_path
+from std.ffi import (
+    ErrNo,
+    c_int,
+    c_ssize_t,
+    c_uint,
+    external_call,
+    get_errno,
+)
+from std.sys import CompilationTarget, size_of
 from std.utils._nicheable import _FieldNicheable
 
 from ._syscall import cap_io_length
@@ -59,19 +67,23 @@ comptime O_RDWR = 0x0002
 """Open file for reading and writing."""
 
 # File creation flags
-comptime O_CREAT = platform_map[T=Int, "O_CREAT", linux=0x0040, macos=0x0200]()
+comptime O_CREAT = platform_map[
+    T=Int, "O_CREAT", linux=0x0040, macos=0x0200, windows=0x0100
+]()
 """Create file if it doesn't exist."""
 
-comptime O_TRUNC = platform_map[T=Int, "O_TRUNC", linux=0x0200, macos=0x0400]()
+comptime O_TRUNC = platform_map[
+    T=Int, "O_TRUNC", linux=0x0200, macos=0x0400, windows=0x0200
+]()
 """Truncate file to zero length."""
 
 comptime O_APPEND = platform_map[
-    T=Int, "O_APPEND", linux=0x0400, macos=0x0008
+    T=Int, "O_APPEND", linux=0x0400, macos=0x0008, windows=0x0008
 ]()
 """Append mode: writes always go to end of file."""
 
 comptime O_CLOEXEC = platform_map[
-    T=Int, "O_CLOEXEC", linux=0x80000, macos=0x1000000
+    T=Int, "O_CLOEXEC", linux=0x80000, macos=0x1000000, windows=0x0080
 ]()
 """Close file descriptor on exec."""
 
@@ -98,6 +110,14 @@ def _platform_read[
         The number of bytes read, 0 at end of file, or -1 on error with
         `errno` set.
     """
+    comptime if CompilationTarget.is_windows():
+        return Int(
+            external_call["_read", c_int](
+                fd._value,
+                buffer.unsafe_ptr(),
+                c_uint(cap_io_length(len(buffer) * size_of[dtype]())),
+            )
+        )
     return external_call["read", c_ssize_t](
         fd._value,
         buffer.unsafe_ptr(),
@@ -118,9 +138,37 @@ def _platform_write(
     Returns:
         The number of bytes written, or -1 on error with `errno` set.
     """
+    comptime if CompilationTarget.is_windows():
+        return Int(
+            external_call["_write", c_int](
+                fd._value, bytes.unsafe_ptr(), c_uint(cap_io_length(len(bytes)))
+            )
+        )
     return external_call["write", c_ssize_t](
         fd._value, bytes.unsafe_ptr(), cap_io_length(len(bytes))
     )
+
+
+def _windows_open_file(
+    var path: String, flags: Int, create_dirs: Bool
+) raises IOError -> RawFileDescriptor:
+    # Keep offsets and lengths in bytes, including CRLF and Ctrl-Z.
+    comptime O_BINARY = 0x8000
+    comptime S_IREAD_IWRITE = 0x0180
+    var wide = _windows_path(path, "open")
+    var fd = external_call["_wopen", c_int, num_fixed_args=2](
+        wide.unsafe_ptr(), c_int(flags | O_BINARY), c_int(S_IREAD_IWRITE)
+    )
+    if fd < 0 and create_dirs and get_errno() == ErrNo.ENOENT:
+        var parent = dirname(path)
+        if parent and parent != path:
+            makedirs(parent, exist_ok=True)
+        fd = external_call["_wopen", c_int, num_fixed_args=2](
+            wide.unsafe_ptr(), c_int(flags | O_BINARY), c_int(S_IREAD_IWRITE)
+        )
+    if fd < 0:
+        raise IOError.last_os_error("open")._with_subject(.path(path))
+    return RawFileDescriptor(unsafe_unchecked_value=fd)
 
 
 def _open_file(path: String, mode: String) raises IOError -> RawFileDescriptor:
@@ -161,6 +209,9 @@ def _open_file(path: String, mode: String) raises IOError -> RawFileDescriptor:
                 'invalid mode, expected one of "r", "w", "rw" or "a"',
                 operation="open",
             )._with_subject(.path(path))
+
+    comptime if CompilationTarget.is_windows():
+        return _windows_open_file(path, flags, create_dirs)
 
     # Create parent directories if needed
     if create_dirs:
@@ -476,7 +527,13 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
 
         var fd = self._get_raw_fd()
         # lseek returns off_t which is typically Int64 on Unix systems
-        var pos = external_call["lseek", Int64](fd, Int64(offset), Int(whence))
+        var pos: Int64
+        comptime if CompilationTarget.is_windows():
+            pos = external_call["_lseeki64", Int64](
+                fd._value, Int64(offset), c_int(whence)
+            )
+        else:
+            pos = external_call["lseek", Int64](fd, Int64(offset), Int(whence))
 
         if pos < 0:
             raise IOError.last_os_error("lseek")

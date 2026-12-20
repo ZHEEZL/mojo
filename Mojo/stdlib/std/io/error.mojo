@@ -101,6 +101,9 @@ enum IOErrorKind(Equatable, Hashable, ImplicitlyCopyable, Writable):
 
 
 def _kind_from_errno(errno: ErrNo) -> IOErrorKind:
+    # UCRT gives EWOULDBLOCK its own value. On Unix it aliases EAGAIN.
+    if errno == ErrNo.EWOULDBLOCK:
+        return .would_block
     match errno:
         case == ErrNo.ENOENT:
             return .not_found

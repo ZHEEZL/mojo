@@ -179,8 +179,21 @@ struct RawFileDescriptor(
             not is_gpu()
         ), "`read_bytes()` is not yet implemented for GPUs."
 
+        comptime if CompilationTarget.is_windows():
+            return Int(
+                check(
+                    external_call["_read", c_int](
+                        self._value,
+                        buffer.unsafe_ptr(),
+                        c_uint(cap_io_length(len(buffer))),
+                    ),
+                    "read",
+                )
+            )
         comptime assert (
-            CompilationTarget.is_macos() or CompilationTarget.is_linux()
+            CompilationTarget.is_macos()
+            or CompilationTarget.is_linux()
+            or CompilationTarget.is_windows()
         ), "`read_bytes()` is not yet implemented for unknown platform."
         return check(
             external_call["read", c_ssize_t](

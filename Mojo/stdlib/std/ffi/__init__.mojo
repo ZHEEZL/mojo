@@ -273,7 +273,7 @@ def _windows_wide_to_utf8(wide: Pointer[UInt16, _], length: Int) -> String:
             WC_ERR_INVALID_CHARS,
             wide,
             Int32(length),
-            bytes.unsafe_ptr(),
+            Optional(bytes.unsafe_ptr()),
             needed,
             Optional[Pointer[c_char, ImmUntrackedOrigin]](),
             Optional[Pointer[c_int, ImmUntrackedOrigin]](),
@@ -329,7 +329,7 @@ def _windows_error_message(error_code: UInt32) -> String:
 
 
 def _windows_utf8_to_wide(
-    text: Optional[ImmPointer[c_char, ImmUntrackedOrigin]]
+    text: Optional[ImmPointer[c_char, _]]
 ) raises -> List[UInt16]:
     comptime if CompilationTarget.is_windows():
         comptime CP_UTF8: UInt32 = 65001
@@ -345,7 +345,7 @@ def _windows_utf8_to_wide(
         if needed <= 0:
             var error_code = _windows_get_last_error()
             raise Error(
-                "dlopen failed: path conversion failed: ",
+                "path conversion failed: ",
                 _windows_error_message(error_code),
             )
         var wide = List[UInt16](length=Int(needed), fill=0)
@@ -354,13 +354,13 @@ def _windows_utf8_to_wide(
             MB_ERR_INVALID_CHARS,
             text,
             Int32(-1),
-            wide.unsafe_ptr(),
+            Optional(wide.unsafe_ptr()),
             needed,
         )
         if written != needed:
             var error_code = _windows_get_last_error()
             raise Error(
-                "dlopen failed: path conversion failed: ",
+                "path conversion failed: ",
                 _windows_error_message(error_code),
             )
         return wide^
@@ -405,9 +405,11 @@ def _windows_full_path(path: List[UInt16]) raises -> List[UInt16]:
         var written = external_call["GetFullPathNameW", UInt32](
             path.unsafe_ptr(),
             needed,
-            full_path.unsafe_ptr(),
+            Optional(full_path.unsafe_ptr()),
             Optional[Pointer[NoneType, ImmUntrackedOrigin]](),
         )
+        if written >= needed:
+            raise Error("dlopen failed: full path changed during resolution")
         if written == 0:
             var error_code = _windows_get_last_error()
             raise Error(
@@ -458,7 +460,11 @@ def _windows_load_library(
                     "dlopen failed: ", _windows_error_message(error_code)
                 )
             return handle
-        var wide_path = _windows_utf8_to_wide(path)
+        var wide_path: List[UInt16]
+        try:
+            wide_path = _windows_utf8_to_wide(path)
+        except e:
+            raise Error("dlopen failed: ", e)
         comptime LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: UInt32 = 0x00001000
         comptime LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: UInt32 = 0x00000100
         var flags: UInt32 = LOAD_LIBRARY_SEARCH_DEFAULT_DIRS

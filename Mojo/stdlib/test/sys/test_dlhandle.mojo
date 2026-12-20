@@ -465,7 +465,7 @@ def test_windows_dlhandle_error_message() raises:
                 "error message should include the operation",
             )
             assert_true(
-                len(message) > len("dlopen failed:"),
+                message.byte_length() > StringSpan("dlopen failed:").byte_length(),
                 "error message should include the Win32 error description",
             )
         assert_true(caught_error, "loading a missing library should fail")

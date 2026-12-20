@@ -22,8 +22,8 @@ from std.os.path import isdir
 
 from std.collections.string.string_span import _unsafe_strlen
 from std.pwd import getpwuid, getpwnam
-from std.stat import S_ISDIR, S_ISLNK, S_ISREG
-from std.ffi import MAX_PATH, c_char, get_errno
+from std.stat import S_IFDIR, S_IFLNK, S_IFREG, S_ISDIR, S_ISLNK, S_ISREG
+from std.ffi import MAX_PATH, c_char, external_call, get_errno
 from std.sys import CompilationTarget
 from std.sys._libc import realpath as libc_realpath
 
@@ -36,7 +36,7 @@ from .._macos import _lstat as _lstat_macos
 from .._macos import _stat as _stat_macos
 from ..env import getenv
 from ..fstat import stat
-from ..os import sep
+from ..os import _windows_path, sep
 
 
 # ===----------------------------------------------------------------------=== #
@@ -45,8 +45,47 @@ from ..os import sep
 
 
 @inline(.always)
+def _windows_mode(path: String, follow: Bool) raises -> Int:
+    var wide = _windows_path(path, "stat")
+    var attrs = external_call["GetFileAttributesW", UInt32](wide.unsafe_ptr())
+    if attrs == UInt32.max:
+        raise Error("GetFileAttributesW failed")
+    if (attrs & 0x400) != 0:
+        # FILE_FLAG_BACKUP_SEMANTICS permits directory handles. For lstat
+        # inspect the reparse tag itself, even if the target is missing.
+        var flags = UInt32(0x02000000)
+        if not follow:
+            flags |= UInt32(0x00200000)
+        var handle = external_call["CreateFileW", Int](
+            wide.unsafe_ptr(),
+            UInt32(0),
+            UInt32(7),
+            UInt(0),
+            UInt32(3),
+            flags,
+            UInt(0),
+        )
+        if handle == -1:
+            raise Error("CreateFileW failed")
+        # FileAttributeTagInfo returns two DWORDs, attributes and tag.
+        var info = List[UInt32](length=2, fill=0)
+        var ok = external_call["GetFileInformationByHandleEx", Int32](
+            handle, Int32(9), info.unsafe_ptr(), UInt32(8)
+        )
+        _ = external_call["CloseHandle", Int32](handle)
+        if ok == 0:
+            raise Error("GetFileInformationByHandleEx failed")
+        if not follow and info[1] == UInt32(0xA000000C):
+            return S_IFLNK
+        attrs = info[0]
+    return S_IFDIR if (attrs & 0x10) != 0 else S_IFREG
+
+
+@inline(.always)
 def _get_stat_st_mode(var path: String) raises -> Int:
-    comptime if CompilationTarget.is_macos():
+    comptime if CompilationTarget.is_windows():
+        return _windows_mode(path, True)
+    elif CompilationTarget.is_macos():
         return Int(_stat_macos(path^).st_mode)
     elif CompilationTarget.has_neon():
         return Int(_stat_linux_arm(path^).st_mode)
@@ -56,7 +95,9 @@ def _get_stat_st_mode(var path: String) raises -> Int:
 
 @inline(.always)
 def _get_lstat_st_mode(var path: String) raises -> Int:
-    comptime if CompilationTarget.is_macos():
+    comptime if CompilationTarget.is_windows():
+        return _windows_mode(path, False)
+    elif CompilationTarget.is_macos():
         return Int(_lstat_macos(path^).st_mode)
     elif CompilationTarget.has_neon():
         return Int(_lstat_linux_arm(path^).st_mode)
@@ -249,6 +290,9 @@ def dirname[PathLike: stdPathLike, //](path: PathLike) -> String:
     ```
     """
     var fspath = path.__fspath__()
+    comptime if CompilationTarget.is_windows():
+        var head, _ = _windows_split(fspath)
+        return head^
     # Index just past the last separator, or 0 if there is none.
     var i = 0
     if case .some(last_sep) = fspath.rfind(sep):
@@ -475,6 +519,39 @@ def join(var path: String, *paths: String) -> String:
 # ===----------------------------------------------------------------------=== #
 
 
+def _windows_split(path: String) -> Tuple[String, String]:
+    # Find boundaries using either separator, preserving the original spelling.
+    var p = path.replace("\\", "/")
+    var n = p.byte_length()
+    var root = 0
+    if p.startswith("///"):
+        # Three or more leading separators have no UNC server component.
+        while root < n and p.as_bytes()[root] == 47:
+            root += 1
+    elif p.startswith("//"):
+        # A UNC server and share form one indivisible root. Extended UNC
+        # paths have two more components before the server name.
+        var start = 2
+        if p.lower().startswith("//?/unc/"):
+            start = 8
+        var server_end = p.find("/", start).or_else(n)
+        if server_end == n:
+            root = start
+        else:
+            root = min(n, p.find("/", server_end + 1).or_else(n) + 1)
+    elif n >= 2 and p.as_bytes()[1] == 58:
+        root = 2
+        if n >= 3 and p.as_bytes()[2] == 47:
+            root = 3
+    elif p.startswith("/"):
+        root = 1
+    var cut = max(root, p.rfind("/").or_else(-1) + 1)
+    var end = cut
+    while end > root and p.as_bytes()[end - 1] == 47:
+        end -= 1
+    return String(path[byte=:end]), String(path[byte=cut:])
+
+
 def split[PathLike: stdPathLike, //](path: PathLike) -> Tuple[String, String]:
     """
     Splits a given pathname into two components: head and tail. This is useful
@@ -502,6 +579,8 @@ def split[PathLike: stdPathLike, //](path: PathLike) -> Tuple[String, String]:
     ```
     """
     var fspath = path.__fspath__()
+    comptime if CompilationTarget.is_windows():
+        return _windows_split(fspath)
     # Index just past the last separator, or 0 if there is none.
     var i = 0
     if case .some(last_sep) = fspath.rfind(sep):
@@ -531,6 +610,9 @@ def basename[PathLike: stdPathLike, //](path: PathLike) -> String:
         The basename from the path.
     """
     var fspath = path.__fspath__()
+    comptime if CompilationTarget.is_windows():
+        var _, tail = _windows_split(fspath)
+        return tail^
     # Index just past the last separator, or 0 if there is none.
     var i = 0
     if case .some(last_sep) = fspath.rfind(sep):

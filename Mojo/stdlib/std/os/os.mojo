@@ -25,7 +25,7 @@ from std.collections import Array, List
 from std.collections.string.string_span import _unsafe_strlen
 from std.format.tstring import TString
 from std.io import IOError, RawFileDescriptor
-from std.ffi import c_char, c_int, external_call
+from std.ffi import _windows_utf8_to_wide, c_char, c_int, external_call
 from std.reflection import SourceLocation, call_location
 from std._gpu import thread_idx, block_idx
 from std.memory import OpaquePointer
@@ -34,6 +34,17 @@ from std.testing._ffi import CStruct
 
 from .path import isdir, split, exists
 from .pathlike import PathLike as stdPathLike
+
+
+def _windows_path(
+    var path: String, operation: StaticString
+) raises IOError -> List[UInt16]:
+    if not path or "\0" in path:
+        raise IOError(.invalid_input, "invalid path", operation=operation)
+    try:
+        return _windows_utf8_to_wide(Optional(path.as_c_string_span().ptr()))
+    except:
+        raise IOError(.invalid_input, "invalid UTF-8 path", operation=operation)
 
 # TODO move this to a more accurate location once nt/posix like modules are in stdlib
 comptime sep = "/"
@@ -395,7 +406,12 @@ def remove[PathLike: stdPathLike](path: PathLike) raises IOError:
         If the operation fails.
     """
     var fspath = path.__fspath__()
-    var error = external_call["unlink", Int32](fspath.as_c_string_span())
+    var error: Int32
+    comptime if CompilationTarget.is_windows():
+        var wide = _windows_path(fspath, "unlink")
+        error = external_call["_wunlink", Int32](wide.unsafe_ptr())
+    else:
+        error = external_call["unlink", Int32](fspath.as_c_string_span())
 
     if error != 0:
         raise IOError.last_os_error("unlink")._with_subject(.path(fspath))
@@ -520,7 +536,12 @@ def mkdir[
     """
 
     var fspath = path.__fspath__()
-    var error = external_call["mkdir", Int32](fspath.as_c_string_span(), mode)
+    var error: Int32
+    comptime if CompilationTarget.is_windows():
+        var wide = _windows_path(fspath, "mkdir")
+        error = external_call["_wmkdir", Int32](wide.unsafe_ptr())
+    else:
+        error = external_call["mkdir", Int32](fspath.as_c_string_span(), mode)
     if error != 0:
         raise IOError.last_os_error("mkdir")._with_subject(.path(fspath))
 
@@ -545,6 +566,16 @@ def makedirs[
     var head, tail = split(path)
     if not tail:
         head, tail = split(head)
+    comptime if CompilationTarget.is_windows():
+        # A drive or UNC share is a root, not a directory we can create.
+        if head and not tail:
+            if not isdir(head):
+                raise IOError(.not_found, "root not found", operation="mkdir")
+            if not exist_ok:
+                raise IOError(
+                    .already_exists, "root already exists", operation="mkdir"
+                )
+            return
     if head and tail and not exists(head):
         try:
             makedirs(head, exist_ok=exist_ok)
@@ -577,7 +608,12 @@ def rmdir[PathLike: stdPathLike](path: PathLike) raises IOError:
         If the operation fails.
     """
     var fspath = path.__fspath__()
-    var error = external_call["rmdir", Int32](fspath.as_c_string_span())
+    var error: Int32
+    comptime if CompilationTarget.is_windows():
+        var wide = _windows_path(fspath, "rmdir")
+        error = external_call["_wrmdir", Int32](wide.unsafe_ptr())
+    else:
+        error = external_call["rmdir", Int32](fspath.as_c_string_span())
     if error != 0:
         raise IOError.last_os_error("rmdir")._with_subject(.path(fspath))
 

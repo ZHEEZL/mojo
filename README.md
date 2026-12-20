@@ -52,6 +52,10 @@ directory to `PATH` for the process.
 
 - `./windows/build.ps1 TestCompiler` checks the output and exit codes of
   both the JIT and the compiled example after staging.
+- `./windows/build.ps1 TestStdlib` runs the Mojo tests for C type widths,
+  timers, sleep and dynamic library loading against the staged compiler.
+- `./windows/build.ps1 TestFile` checks Unicode file paths, byte reads and
+  writes, 64-bit seeks and file errors through both the JIT and a native executable.
 - `./windows/build.ps1 TestNative` checks DLL loading, runtime initialization,
   aligned allocation and CPython discovery.
 - [Component tests](windows/README.md#reproduce-the-component-tests) cover

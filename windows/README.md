@@ -70,6 +70,49 @@ The example prints `Hello, Mojo!` in both modes. To rebuild the example
 and check both outputs and exit codes, run `./windows/build.ps1 TestCompiler`
 after Stage. This test uses the staged compiler and requires no Bazel server.
 
+## Check the standard library
+
+Run `./windows/build.ps1 TestFile` after staging to exercise
+[`open`](test_file.mojo) through the JIT and a native executable. The test
+creates folders and overwrites `windows/out/io test/данные/пример.txt`.
+It checks `r`, `w`, `rw` and `a`, mixed path separators, a seek beyond
+4 GiB, and errors for missing files and embedded NULs. The Windows CRT
+opens files in binary mode so offsets count bytes and newlines are preserved.
+
+Run `./windows/build.ps1 TestPaths` for directory creation, removal,
+Unicode names and path splitting through the JIT and a native executable.
+The UNC cases operate on strings only and do not contact a file server.
+
+Run `./windows/build.ps1 TestLinks` on a volume that supports junctions
+and symbolic links. This test needs permission to create directory symlinks.
+It checks that both kinds of link lead to a file and that only a symbolic
+link reports true for `islink`. It removes the temporary links and target
+after the test.
+
+After staging, run the following command from the repository root.
+
+```powershell
+./windows/build.ps1 TestStdlib
+```
+
+This runs four suites through the JIT and stops on the first failed suite.
+
+| Suite | Coverage |
+| --- | --- |
+| [C types](../Mojo/stdlib/test/sys/test_c_types.mojo) | Windows LLP64 integer widths |
+| [Time](../Mojo/stdlib/test/time/test_time.mojo) | Performance counters, elapsed time and fractional sleeps |
+| [Dynamic libraries](../Mojo/stdlib/test/sys/test_dlhandle.mojo) | DLL handles, C calls, Unicode paths and loader errors |
+| [I/O errors](../Mojo/stdlib/test/io/test_io_error.mojo) | Error codes, portable error kinds and formatting |
+
+These suites compile on each invocation. Allow several minutes for a
+development build. To check a suite as a native executable, use the same
+source file with `build` and put the executable beside the staged DLLs.
+
+```powershell
+./windows/mojo.cmd build Mojo/stdlib/test/time/test_time.mojo -o windows/out/native/test_time.exe
+./windows/out/native/test_time.exe
+```
+
 ## Native build status
 
 The Windows configuration uses the system allocator for AsyncRT globals.
@@ -113,7 +156,7 @@ its path. It does not execute Mojo code.
 
 The Windows Protobuf bootstrap uses cmd.exe to invoke protoc directly.
 Both plugin.upb and plugin.upb_minitable outputs were generated. The
-standard library Win32 loader tests and full upstream test suites remain
-unverified. The JIT resolves UCRT and kernel32 symbols and uses a local
+full upstream test suites remain unverified. The JIT resolves UCRT and
+kernel32 symbols and uses a local
 COFF image base for each graph. The smoke test does not cover exception
 unwinding through JIT code.

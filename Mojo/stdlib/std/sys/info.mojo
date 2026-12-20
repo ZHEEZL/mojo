@@ -965,6 +965,7 @@ def platform_map[
     *,
     linux: Optional[T] = None,
     macos: Optional[T] = None,
+    windows: Optional[T] = None,
 ]() -> T:
     """Helper for defining a compile time value depending
     on the current compilation target, raising a compilation
@@ -975,6 +976,7 @@ def platform_map[
         operation: Optional operation name for error messages.
         linux: The value to use on Linux platforms.
         macos: The value to use on macOS platforms.
+        windows: The value to use on Windows platforms.
 
     Returns:
         The platform-specific value for the current target.
@@ -989,7 +991,9 @@ def platform_map[
     """
 
     comptime target_value = macos if CompilationTarget.is_macos() else (
-        linux if CompilationTarget.is_linux() else None
+        linux if CompilationTarget.is_linux() else (
+            windows if CompilationTarget.is_windows() else None
+        )
     )
     comptime if case .some(value) = target_value:
         return materialize[value]()

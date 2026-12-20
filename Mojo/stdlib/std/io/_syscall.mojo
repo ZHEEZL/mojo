@@ -24,9 +24,9 @@ def cap_io_length(length: Int) -> Int:
     or `send` call accepts.
 
     macOS fails a call of more than `c_int.max` bytes with `EINVAL` instead of
-    transferring fewer.
+    transferring fewer. The Windows CRT also limits requests to INT_MAX.
     """
-    comptime if CompilationTarget.is_macos():
+    comptime if CompilationTarget.is_macos() or CompilationTarget.is_windows():
         return min(length, Int(c_int.max))
     else:
         return length

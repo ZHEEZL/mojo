@@ -81,6 +81,19 @@ def _monotonic_nanoseconds() -> Int:
 
     comptime if is_gpu():
         return Int(global_perf_counter_ns())
+    elif CompilationTarget.is_windows():
+        var ticks = Int64(0)
+        var frequency = Int64(0)
+        _ = external_call["QueryPerformanceFrequency", Int32](
+            Pointer(to=frequency)
+        )
+        _ = external_call["QueryPerformanceCounter", Int32](Pointer(to=ticks))
+        # Scale the remainder separately so long uptimes do not overflow.
+        var seconds = Int(ticks) // Int(frequency)
+        var remainder = Int(ticks) % Int(frequency)
+        return seconds * _nsec_per_sec + (
+            remainder * _nsec_per_sec // Int(frequency)
+        )
     else:
         return _gettime_as_nsec_unix(_clock_monotonic)
 
@@ -245,6 +258,16 @@ def sleep(sec: Float64):
         return
     elif is_gpu():
         CompilationTarget.unsupported_target_error[operation="time.sleep()"]()
+    elif CompilationTarget.is_windows():
+        # Sleep can wake early at a timer tick. Recheck the elapsed time,
+        # round up fractional milliseconds and avoid the INFINITE sentinel.
+        var start = perf_counter_ns()
+        var remaining = sec
+        while remaining > 0:
+            var ms = ceil(min(remaining, 4294967.294) * _msec_per_sec)
+            external_call["Sleep", NoneType](UInt32(ms))
+            remaining = sec - Float64(perf_counter_ns() - start) / _nsec_per_sec
+        return
 
     comptime NANOSECONDS_IN_SECOND = 1_000_000_000
     var total_secs = floor(sec)
@@ -270,7 +293,7 @@ def sleep(sec: Int):
         sec: The number of seconds to sleep for.
     """
 
-    comptime if is_gpu():
+    comptime if is_gpu() or CompilationTarget.is_windows():
         return sleep(Float64(sec))
 
     external_call["sleep", NoneType](Int32(sec))
