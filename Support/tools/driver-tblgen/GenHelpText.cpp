@@ -266,13 +266,25 @@ static bool genHelpText(raw_ostream &os, const llvm::RecordKeeper &records,
   }
   std::vector<CommandOptionGroup> groups = *groupsOrErr;
 
-  os << "u8R\"(";
-  genNameSection(os, cmd);
-  genSynopsisSection(os, cmd);
-  genDescriptionSection(os, cmd);
-  genSubcommandsSection(os, cmd);
-  genOptionsSection(os, groups, includeHiddenOptions);
-  os << ")\"";
+  std::string text;
+  llvm::raw_string_ostream help(text);
+  genNameSection(help, cmd);
+  genSynopsisSection(help, cmd);
+  genDescriptionSection(help, cmd);
+  genSubcommandsSection(help, cmd);
+  genOptionsSection(help, groups, includeHiddenOptions);
+
+  // MSVC limits the size of an individual literal. Split at line breaks
+  // to preserve UTF-8 characters and let C++ concatenate the pieces.
+  StringRef remaining(text);
+  while (remaining.size() > 12000) {
+    size_t pos = remaining.take_front(12000).rfind('\n');
+    if (pos == StringRef::npos)
+      break;
+    os << "u8R\"(" << remaining.take_front(pos + 1) << ")\"\n";
+    remaining = remaining.drop_front(pos + 1);
+  }
+  os << "u8R\"(" << remaining << ")\"";
   return false;
 }
 

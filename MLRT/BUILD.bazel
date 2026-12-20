@@ -591,7 +591,10 @@ modular_cc_library(
     hdrs = ["include/MLRT/Driver/DeviceContext/BinaryID.h"],
     # Always compiles against the legacy DeviceContext declarations (see the
     # Driver/DeviceContextImplCpp comment).
-    copts = ["-UMODULAR_HAL_DEVICE_CONTEXT"],
+    copts = ["-UMODULAR_HAL_DEVICE_CONTEXT"] + select({
+        "@platforms//os:windows": ["/Zc:preprocessor"],
+        "//conditions:default": [],
+    }),
     deps = [
         ":Core/Tensor",
         ":Driver/AcceleratorArch",
@@ -1043,7 +1046,10 @@ modular_cc_library(
     # objects only reach binaries through libAsyncRTMojoBindings.so, whose
     # exports flag-mode binaries must not link (see the GraphCompiler dep
     # selects).
-    copts = ["-UMODULAR_HAL_DEVICE_CONTEXT"],
+    copts = ["-UMODULAR_HAL_DEVICE_CONTEXT"] + select({
+        "@platforms//os:windows": ["/Zc:preprocessor"],
+        "//conditions:default": [],
+    }),
     # @metal-cpp is headers only, and cc_shared_library drops the linkopts of a
     # dependency that has no library to link, so its frameworks are repeated
     # here.
@@ -1125,6 +1131,10 @@ modular_cc_library(
     # NVPTX is dlopened at runtime by CUDACompilationDriver, so it ships in
     # runfiles rather than becoming a NEEDED entry on everything that can
     # compile PTX.
+    copts = select({
+        "@platforms//os:windows": ["/Zc:preprocessor"],
+        "//conditions:default": [],
+    }),
     data = select({
         "@platforms//os:linux": ["//bazel/public-patches:NVPTX"],
         "//conditions:default": [],
@@ -1173,6 +1183,10 @@ modular_cc_library(
     # Repeats the frameworks of @metal-cpp, which has no library, so
     # cc_shared_library drops its linkopts. CoreGraphics lets
     # MTLCreateSystemDefaultDevice find a device in a command-line process.
+    copts = select({
+        "@platforms//os:windows": ["/Zc:preprocessor"],
+        "//conditions:default": [],
+    }),
     linkopts = select({
         "@platforms//os:macos": [
             "-Wl,-framework,CoreGraphics",

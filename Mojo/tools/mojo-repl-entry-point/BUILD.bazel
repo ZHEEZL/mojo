@@ -5,20 +5,28 @@ package(default_visibility = ["//Mojo:consumers"])
 modular_cc_binary(
     name = "mojo-repl-entry-point",
     srcs = glob(["*.cpp"]),
+    # The Windows executable owns the statically linked CompilerRT symbols.
+    local_defines = select({
+        "@platforms//os:windows": ["MODULAR_BUILDING_COMPILERRT"],
+        "//conditions:default": [],
+    }),
     # We need to prevent inline function expansion to guarantee our entry
     # point function is correctly invoked.
-    copts = [
-        "-O0",
-        "-g0",
-    ],
-    dynamic_deps = [
-        "@llvm-project//llvm:LLVM",
-        "//AsyncRT:RuntimeGlobals",
-        "//Mojo:CompilerRT",
-        "//MLRT:Driver/Compilation",
-        "//Support:Globals",
-        "//bazel/internal:MLIR",
-    ],
+    copts = select({
+        "@platforms//os:windows": ["/Od", "/Ob0"],
+        "//conditions:default": ["-O0", "-g0"],
+    }),
+    dynamic_deps = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": [
+            "@llvm-project//llvm:LLVM",
+            "//AsyncRT:RuntimeGlobals",
+            "//Mojo:CompilerRT",
+            "//MLRT:Driver/Compilation",
+            "//Support:Globals",
+            "//bazel/internal:MLIR",
+        ],
+    }),
     linkopts = select({
         "@platforms//os:linux": [
             # Make sure this never gets stripped because it is used as a lldb breakpoint

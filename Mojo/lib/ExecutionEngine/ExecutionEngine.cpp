@@ -44,6 +44,41 @@ static constexpr StringLiteral platformStdlibName = "$platform-stdlib";
 static constexpr StringLiteral compilerRTlibName = "$compilerrt-lib";
 static constexpr StringLiteral mlirclibName = "$mlirc-lib";
 
+#ifdef _WIN32
+namespace {
+// A bare JITDylib has no PE header. Give each COFF graph a local image
+// base so .pdata can encode 32-bit RVAs even when allocated above 4 GiB.
+class COFFImageBasePlugin final : public llvm::orc::ObjectLinkingLayer::Plugin {
+public:
+  void modifyPassConfig(llvm::orc::MaterializationResponsibility &,
+                        llvm::jitlink::LinkGraph &graph,
+                        llvm::jitlink::PassConfiguration &config) override {
+    if (!graph.getTargetTriple().isOSBinFormatCOFF())
+      return;
+    config.PostAllocationPasses.push_back([](llvm::jitlink::LinkGraph &g) {
+      auto *base = g.findExternalSymbolByName(g.intern("__ImageBase"));
+      if (base && !g.blocks().empty()) {
+        auto start = (*g.blocks().begin())->getAddress();
+        for (auto *block : g.blocks())
+          start = std::min(start, block->getAddress());
+        g.makeAbsolute(*base, start);
+      }
+      return llvm::Error::success();
+    });
+  }
+  llvm::Error notifyFailed(llvm::orc::MaterializationResponsibility &) override {
+    return llvm::Error::success();
+  }
+  llvm::Error notifyRemovingResources(llvm::orc::JITDylib &,
+                                      llvm::orc::ResourceKey) override {
+    return llvm::Error::success();
+  }
+  void notifyTransferringResources(llvm::orc::JITDylib &, llvm::orc::ResourceKey,
+                                  llvm::orc::ResourceKey) override {}
+};
+} // namespace
+#endif
+
 //===----------------------------------------------------------------------===//
 // ExecutionEngine implementation
 //===----------------------------------------------------------------------===//
@@ -57,9 +92,18 @@ static constexpr StringLiteral mlirclibName = "$mlirc-lib";
 static ErrorOrSuccess setupPlatform(llvm::orc::JITDylib &platformStdlib,
                                     llvm::orc::ExecutionSession &session,
                                     llvm::orc::DylibManager &dylibMgr) {
+#ifdef _WIN32
+  // GetProcAddress on the executable cannot see its imports. Resolve the
+  // CRT and Win32 exports directly, including __chkstk from kernel32.
+  for (const char *name : {"ucrtbase.dll", "kernel32.dll"}) {
+    auto library = toModularErrorOr(
+        llvm::orc::EPCDynamicLibrarySearchGenerator::Load(dylibMgr, name));
+    if (library.isError())
+      return library.takeError();
+    platformStdlib.addGenerator(std::move(*library));
+  }
+#endif
   // Add the current process symbols in.
-  // NOTE: COFF JIT currently doesn't support in process symbols, as it can
-  // currently hit conflicts with symbols in the current COFF ORC runtime.
   auto generator = toModularErrorOr(
       llvm::orc::EPCDynamicLibrarySearchGenerator::GetForTargetProcess(
           dylibMgr));
@@ -244,6 +288,9 @@ ExecutionEngine::create(ExecutionEngineOptions options,
   // Construct the object linking layer; it takes ownership of the manager.
   ee->objectLayer = std::make_unique<llvm::orc::ObjectLinkingLayer>(
       *ee->executionSession, std::move(*managerOr));
+#ifdef _WIN32
+  ee->objectLayer->addPlugin(std::make_unique<COFFImageBasePlugin>());
+#endif
 
   // Construct the platform stdlib - this way we don't have to worry about
   // whether or not we have it later on.
@@ -413,6 +460,12 @@ ErrorOrSuccess ExecutionEngine::addToSearchOrder(StringRef name,
     dylib->addToLinkOrder(
         *executionSession->getJITDylibByName(compilerRTlibName));
     dylib->addToLinkOrder(*executionSession->getJITDylibByName(mlirclibName));
+#ifdef _WIN32
+    // Archive relocations use the dylib's link order, independently of
+    // the engine's search order for explicit entry point lookups.
+    dylib->addToLinkOrder(
+        *executionSession->getJITDylibByName(platformStdlibName));
+#endif
   }
 
   // Use higher preference for newer dylibs.

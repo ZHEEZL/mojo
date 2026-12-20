@@ -25,22 +25,22 @@ static_assert(std::is_trivially_copyable_v<LogArg>);
 static_assert(Channel::Mojo == 1,
               "Mojo logging implementation hardcodes Mojo channel to 1");
 
-MODULAR_EXPORT int64_t MLog_now(void) {
+int64_t MLog_now(void) {
   return std::chrono::system_clock::now().time_since_epoch().count();
 }
 
-MODULAR_EXPORT uint8_t MLog_get_level(void) {
+uint8_t MLog_get_level(void) {
   return static_cast<uint8_t>(getDefaultLog().getLogLevel());
 }
 
-MODULAR_EXPORT void MLog_set_level(uint8_t level) {
+void MLog_set_level(uint8_t level) {
   getDefaultLog().setLogLevel(static_cast<LogLevel>(level));
 }
 
-MODULAR_EXPORT void MLog_flush(void) { getDefaultLog().flush(); }
+void MLog_flush(void) { getDefaultLog().flush(); }
 
-MODULAR_EXPORT void MLog_write(uint8_t level, uint64_t channel,
-                               int64_t timestamp, const char *fmt,
+void MLog_write(uint8_t level, uint64_t channel, int64_t timestamp,
+                const char *fmt,
                                size_t fmtLen, const void *args,
                                uint8_t argCount) {
   auto &log = getDefaultLog();

@@ -1,0 +1,22 @@
+diff --git a/mojo/mojo_library.bzl b/mojo/mojo_library.bzl
+--- a/mojo/mojo_library.bzl
++++ b/mojo/mojo_library.bzl
+@@ -88,11 +88,16 @@
+     file_args.add_all(import_paths, map_each = format_import)
+     file_args.add_all([ctx.files.srcs[0]], map_each = _format_root)
++    # A native Windows compiler cannot be launched through a /bin/sh script.
++    # With no mapped environment entries the shim would only exec the tool.
++    compiler = mojo_toolchain.mojo
++    env = mojo_toolchain.preprocessed_precompile_env
++    direct = compiler.extension == "exe" and not env
+     ctx.actions.run(
+-        executable = ctx.executable._env_shim,
++        executable = compiler if direct else ctx.executable._env_shim,
+         inputs = depset(ctx.files.srcs + ctx.files.additional_compiler_inputs, transitive = [transitive_mojodeps]),
+         tools = mojo_toolchain.precompile_tools,
+         outputs = precompile_outputs,
+-        arguments = [shim_args(ctx, mojo_toolchain.mojo, mojo_toolchain.preprocessed_precompile_env), args, file_args],
++        arguments = [args, file_args] if direct else [shim_args(ctx, compiler, env), args, file_args],
+         mnemonic = "MojoPrecompile",
+         progress_message = "%{label} precompiling mojo file",
+         env = {

@@ -554,7 +554,7 @@ public:
   virtual ErrorOr<DeviceBufferRef>
   unicastBufferFor(DeviceContext &ctx) const = 0;
 
-  MODULAR_CXX_EXPORT size_t byteSize() const;
+  size_t byteSize() const;
 
   static ErrorOr<DeviceMulticastBufferRef>
   allocate(const std::vector<DeviceContextRef> &contexts, size_t byteSize);

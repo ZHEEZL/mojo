@@ -26,6 +26,7 @@
 #include "MLRT/Driver/DeviceContext/DriverPluginSpec.h"
 #include "MLRT/Driver/DeviceContext/ErrorMacros.h"
 #include "Metal/MetalDriver.h"
+#include "Support/DLFcn.h"
 #include "Support/ErrorOr.h"
 #include "Target/DriverCreate.h"
 #include "llvm/ADT/ScopeExit.h"
@@ -34,8 +35,6 @@
 #include "llvm/Support/LineIterator.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Process.h"
-
-#include <dlfcn.h>
 
 #include <cctype>
 #include <cstdint>

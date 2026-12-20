@@ -20,6 +20,8 @@
 #ifndef SUPPORT_LOG_C_H
 #define SUPPORT_LOG_C_H
 
+#include "Support/SymbolExport.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -29,26 +31,27 @@ extern "C" {
 
 /// Returns the current time as a system_clock tick count. Call this at the
 /// log site to capture the timestamp before argument serialization.
-int64_t MLog_now(void);
+MODULAR_VISIBILITY_EXPORT int64_t MLog_now(void);
 
 /// Returns the current minimum log level as a uint8_t. Use this for an
 /// early-out before serializing arguments.
-uint8_t MLog_get_level(void);
+MODULAR_VISIBILITY_EXPORT uint8_t MLog_get_level(void);
 
 /// Constructs a LogRecord from the provided fields and submits it to the
 /// default logger. args must point to argCount elements whose layout matches
 /// M::Log::LogArg (verified by static_asserts in LogFFI.cpp). timestamp
 /// must be a value returned from MLog_now to reconstruct time values.
-void MLog_write(uint8_t level, uint64_t channel, int64_t timestamp,
+MODULAR_VISIBILITY_EXPORT void MLog_write(uint8_t level, uint64_t channel,
+                                          int64_t timestamp,
                 const char *fmt, size_t fmtLen, const void *args,
                 uint8_t argCount);
 
 /// Sets the minimum log level on the default logger.
-void MLog_set_level(uint8_t level);
+MODULAR_VISIBILITY_EXPORT void MLog_set_level(uint8_t level);
 
 /// Blocks until all records enqueued before this call have been written to all
 /// sinks. Use in tests before reading sink output.
-void MLog_flush(void);
+MODULAR_VISIBILITY_EXPORT void MLog_flush(void);
 
 #ifdef __cplusplus
 } // extern "C"

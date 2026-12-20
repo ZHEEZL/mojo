@@ -17,8 +17,12 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
-#include <ctime>
 #include <mutex>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <ctime>
+#endif
 
 using namespace M;
 using namespace M::KGEN;
@@ -92,9 +96,20 @@ struct CallSummary {
 static constexpr size_t kMaxTextCallRows = 20;
 
 int64_t M::KGEN::getThreadCPUNanos() {
+#ifdef _WIN32
+  FILETIME creation, exit, kernel, user;
+  if (!GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user))
+    return 0;
+  // GetThreadTimes reports kernel and user CPU time in 100 ns units.
+  auto ticks = [](FILETIME t) {
+    return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+  };
+  return static_cast<int64_t>((ticks(kernel) + ticks(user)) * 100);
+#else
   timespec time;
   clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time);
   return int64_t(time.tv_sec) * 1'000'000'000 + time.tv_nsec;
+#endif
 }
 
 void M::KGEN::enableElaborationStats() {

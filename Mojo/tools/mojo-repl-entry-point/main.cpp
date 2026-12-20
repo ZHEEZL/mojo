@@ -22,11 +22,6 @@
 #include "Support/Context.h"
 #include "llvm/Support/raw_ostream.h"
 
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#include <Windows.h>
-#endif
-
 using namespace M;
 
 /// Entry point that LLDB should stop at before evaluating expressions. It's
@@ -45,12 +40,7 @@ static void forceLinkExportedSymbols() {
 // Entry Point
 //===----------------------------------------------------------------------===//
 
-#if defined(_WIN32)
-int WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine,
-            int nShowCmd) {
-#else
 int main() {
-#endif
   forceLinkExportedSymbols();
   KGEN_CompilerRT_Python_SetPythonPath();
 

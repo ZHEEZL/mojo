@@ -146,8 +146,9 @@ TypedAttr LIT::getCtxBoundConstAttrForFn(ASTDecl &fnDecl, SharedState &shared,
 
   // Inference ran against this signature, so `verified`'s values and its
   // discharged-constraint mask index its parameters and body constraints.
+  TypedAttr contextAttr = ctxGen;
   FnTypeGeneratorType signature =
-      fnDecl.getDeclFullSignature(ASTType(TypedAttr(ctxGen)));
+      fnDecl.getDeclFullSignature(ASTType(contextAttr));
   auto ctxBoundFn = GeneratorAttr::get(signature.getInputParamTypes(), body,
                                        signature.getParamListAttrs());
 

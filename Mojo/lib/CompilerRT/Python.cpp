@@ -16,10 +16,18 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/Program.h"
+#include <array>
 #include <cctype>
+#include <cstdio>
+#include <memory>
+#include <optional>
+#include <string>
 
 #ifdef _WIN32
-#include <windows.h>
+#include "llvm/ADT/SmallString.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/FileUtilities.h"
+#include "llvm/Support/MemoryBuffer.h"
 #endif
 
 using namespace M;
@@ -27,6 +35,7 @@ using namespace M;
 using llvm::sys::findProgramByName;
 using llvm::sys::fs::is_regular_file;
 
+#ifndef _WIN32
 // Works across ubuntu 20.04, 22.04, macos, pyenv, conda, venv, virtual
 const char *FIND_LIBPYTHON = R"PROG(
 import os
@@ -43,6 +52,7 @@ for libpython in [Path(get_config_var(p)) / binary for p in ["LIBPL", "LIBDIR"]]
         exit(0)
 exit(1)
 )PROG";
+#endif
 
 //===----------------------------------------------------------------------===//
 // KGEN_CompilerRT_Python_SetPythonPath
@@ -51,6 +61,26 @@ exit(1)
 // TODO: add a subprocess module to Mojo so this can all be done natively
 // Returns path to a libpython of the same version as `pythonBin`
 static std::optional<std::string> findLibPython(const std::string &pythonBin) {
+#ifdef _WIN32
+  // Ask CPython which DLL it loaded, including in a virtual environment.
+  // Pass argv directly so neither cmd.exe nor its quoting rules are involved.
+  constexpr auto script =
+      "import _winapi,sys;"
+      "sys.stdout.buffer.write(_winapi.GetModuleFileName(sys.dllhandle)"
+      ".encode('utf-8'))";
+  llvm::SmallString<128> path;
+  if (llvm::sys::fs::createTemporaryFile("mojo-python", "txt", path))
+    return std::nullopt;
+  llvm::FileRemover cleanup(path);
+  if (llvm::sys::ExecuteAndWait(pythonBin, {pythonBin, "-c", script},
+                                std::nullopt, {std::nullopt, path.str(),
+                                               std::nullopt}) != 0)
+    return std::nullopt;
+  auto output = llvm::MemoryBuffer::getFile(path);
+  if (!output || !(*output)->getBufferSize())
+    return std::nullopt;
+  return (*output)->getBuffer().str();
+#else
   std::string cmd = pythonBin + " -c '" + FIND_LIBPYTHON + "'";
   std::array<char, 128> buffer;
   std::string result;
@@ -64,6 +94,7 @@ static std::optional<std::string> findLibPython(const std::string &pythonBin) {
   }
   std::erase_if(result, ::isspace);
   return result;
+#endif
 }
 
 COMPILERRT_EXPORT COMPILERRT_VISIBILITY_EXPORT const char *
@@ -72,11 +103,18 @@ KGEN_CompilerRT_Python_SetPythonPath() {
   if (!pythonBin.empty() && !is_regular_file(pythonBin))
     return "`MOJO_PYTHON` is not set to a file path.";
 
-  // If `MOJO_PYTHON` is not found, use python3 or python from  on top of `PATH`
+  // If MOJO_PYTHON is unset, look for an interpreter on PATH.
   if (pythonBin.empty()) {
+#ifdef _WIN32
+    // python3.exe can be a Windows Store alias even with CPython installed.
+    auto pythonBinErr = findProgramByName("python");
+    if (!pythonBinErr)
+      pythonBinErr = findProgramByName("python3");
+#else
     auto pythonBinErr = findProgramByName("python3");
     if (!pythonBinErr)
       pythonBinErr = findProgramByName("python");
+#endif
     if (pythonBinErr)
       pythonBin = *pythonBinErr;
   }

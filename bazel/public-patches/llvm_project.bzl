@@ -60,6 +60,11 @@ def _llvm_project_impl(module_ctx):
         if t in targets:
             fail("LLVM target {} is listed both as builtin and in optional_targets".format(t))
 
+    # The Windows bootstrap can leave AMDGPU out of the default LLVM link.
+    # Its generated register tables can exhaust MSVC's available memory.
+    if module_ctx.getenv("MOJO_WINDOWS_OPTIONAL_AMDGPU") == "1" and "AMDGPU" in targets:
+        optional_targets["AMDGPU"] = targets.pop("AMDGPU")
+
     # llvm-libc's build rules reference @linux_uapi and @pyyaml. Upstream
     # supplies both from its own llvm_repos_extension, which we do not use, so
     # define them here or label resolution inside the generated llvm-project

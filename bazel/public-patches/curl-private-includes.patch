@@ -1,0 +1,16 @@
+diff --git a/BUILD.bazel b/BUILD.bazel
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -311,10 +311,8 @@
+             "//conditions:default": ["-DCURL_OS=\"unknown\""],
+         }),
+         defines = defines,
+-        includes = [
+-            "include",
+-            "lib",
+-        ],
++        includes = ["include"],
++        local_includes = ["lib"],
+         linkopts = select({
+             ":use_sectransport": [
+                 "-Wl,-framework,CoreFoundation",

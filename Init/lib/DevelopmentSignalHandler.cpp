@@ -12,10 +12,29 @@
 //===----------------------------------------------------------------------===//
 
 #include "Init/DevelopmentSignalHandler.h"
-#include "Support/MArchTarget/Host.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Signals.h"
 #include "llvm/Support/Threading.h"
 
+#ifdef _WIN32
+
+#include <string>
+
+void M::Init::registerDevelopmentSignalHandler(llvm::StringRef programName) {
+  // LLVM retains a StringRef for symbolization after this call returns.
+  static llvm::once_flag flag;
+  llvm::call_once(flag, [&] {
+    static const std::string executable = programName.str();
+    llvm::sys::PrintStackTraceOnErrorSignal(executable);
+  });
+}
+
+// Python's SIGUSR2 faulthandler registration is POSIX-only.
+void M::Init::enablePythonStackTraceCallback() {}
+
+#else
+
+#include "Support/MArchTarget/Host.h"
 #include <csignal>
 #include <ctime>
 #include <sstream>
@@ -299,3 +318,5 @@ void M::Init::enablePythonStackTraceCallback() {
   // The actual faulthandler registration should be done from Python side
   pythonStackTraceEnabled = true;
 }
+
+#endif // _WIN32

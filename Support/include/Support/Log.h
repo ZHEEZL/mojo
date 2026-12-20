@@ -166,13 +166,13 @@ LogArg toLogArg(T &&val) {
     return LogArg{.data = {.fp64 = val}, .tag = Fp64};
   } else if constexpr (std::is_convertible_v<D, std::string_view>) {
     std::string_view sv(val);
-    if (sv.size() <= sizeof(LogArg::data.ssoStr)) {
+    if (sv.size() <= sizeof(LogArg::StrView)) {
       LogArg arg;
       arg.tag = LogArg::Type::SmallString;
       std::copy(sv.data(), sv.data() + sv.size(), arg.data.ssoStr.data());
       // Null-terminate only when there is room; a full 16-byte string is
       // identified by the absence of a null within the buffer.
-      if (sv.size() < sizeof(LogArg::data.ssoStr))
+      if (sv.size() < sizeof(LogArg::StrView))
         arg.data.ssoStr[sv.size()] = '\0';
       return arg;
     } else {

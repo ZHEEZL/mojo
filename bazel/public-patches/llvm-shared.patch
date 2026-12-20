@@ -83,13 +83,15 @@ diff --git a/llvm/lib/MC/MCContext.cpp b/llvm/lib/MC/MCContext.cpp
 index e49d106fd02c..e6caf09e43a4 100644
 --- a/llvm/lib/MC/MCContext.cpp
 +++ b/llvm/lib/MC/MCContext.cpp
-@@ -271,7 +271,8 @@ MCSymbol *MCContext::getOrCreateLSDASymbol(const Twine &FuncName) {
+@@ -271,7 +271,10 @@ MCSymbol *MCContext::getOrCreateLSDASymbol(const Twine &FuncName) {
                             FuncName);
  }
  
 -MCSymbolTableEntry &MCContext::getSymbolTableEntry(StringRef Name) {
-+__attribute__((visibility("default"))) MCSymbolTableEntry &
-+MCContext::getSymbolTableEntry(StringRef Name) {
++#if !defined(_WIN32)
++__attribute__((visibility("default")))
++#endif
++MCSymbolTableEntry &MCContext::getSymbolTableEntry(StringRef Name) {
    return *Symbols.try_emplace(Name, MCSymbolTableValue{}).first;
  }
  

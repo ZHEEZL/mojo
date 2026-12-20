@@ -2230,7 +2230,8 @@ ErrorTreeOrSuccess Elaborator::bundleCompileOffloadOp(CompileOffloadOp op,
           Attribute newGenRef = replacer.replace(genRef);
           return std::make_pair(newGenRef, WalkResult::skip());
         });
-    symbol = cast<TypedAttr>(replacer.replace(TypedAttr(symbol)));
+    TypedAttr typedSymbol = symbol;
+    symbol = cast<TypedAttr>(replacer.replace(typedSymbol));
 
     // The replacer above reaches the offload function's parameters only, so a
     // struct referenced solely by `opaque_plugin` would never be exported.

@@ -21,6 +21,10 @@
 #include <csignal>
 #include <thread>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 using namespace M;
 
 void M::waitForDebuggerToAttach(int timeoutSeconds) {

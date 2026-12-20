@@ -25,6 +25,7 @@
 #include "Mojo/MojoParser/ModuleLoader.h"
 #include "Mojo/MojoParser/SharedState.h"
 #include "Mojo/Support/CompilerProfiling.h"
+#include "Mojo/Support/Path.h"
 #include "Mojo/ToolCommon/CompilationOptions.h"
 
 #include "MojoToolingInternals.h"
@@ -98,9 +99,9 @@ std::string M::getNameForSourcePackage(const std::filesystem::path &path) {
   // properly support this case, special case the common project layout of
   // having a `src` directory (that contains the package), under a directory
   // with the package name.
-  std::string name = path.filename().string();
+  std::string name = pathToUTF8(path.filename());
   if (name == "src")
-    return path.parent_path().filename().string();
+    return pathToUTF8(path.parent_path().filename());
   return name;
 }
 
@@ -114,14 +115,14 @@ static ASTDecl *buildNestedModuleDecl(std::filesystem::path filepath,
   std::error_code ec;
   while (Filesystem::isMojoSourcePackagePath(filepath.parent_path())) {
     bool isDir = std::filesystem::is_directory(filepath, ec) && !ec;
-    packageNames.emplace_back(isDir ? filepath.filename().string()
-                                    : filepath.stem().string());
+    packageNames.emplace_back(isDir ? pathToUTF8(filepath.filename())
+                                    : pathToUTF8(filepath.stem()));
     filepath = filepath.parent_path();
   }
 
   // Create the package using the outermost name.
   PackageASTDecl &packageDecl = sharedState.createPackage(
-      filepath.string(), getNameForSourcePackage(filepath));
+      pathToUTF8(filepath), getNameForSourcePackage(filepath));
 
   // Import the file from within the package.
   std::reverse(packageNames.begin(), packageNames.end());
@@ -144,9 +145,9 @@ static ASTDecl *buildModuleDecl(const std::filesystem::path &filepath,
 
   // Otherwise, create a decl specifically for the module.
   auto fileLoc =
-      FileLineColLoc::get(sharedState.getContext(), filepath.string(),
+      FileLineColLoc::get(sharedState.getContext(), pathToUTF8(filepath),
                           /*line=*/1, /*column=*/1);
-  return &sharedState.createModule(filepath.stem().string(), sourceBuf,
+  return &sharedState.createModule(pathToUTF8(filepath.stem()), sourceBuf,
                                    fileLoc);
 }
 
@@ -156,8 +157,8 @@ static ASTDecl *buildPackageDecl(const std::filesystem::path &filepath,
                                  ArrayRef<std::string> outputNamespace) {
   // If the file is a binary package, just import it.
   if (Filesystem::isMojoBinaryPackagePath(filepath)) {
-    return &sharedState.createBinaryPackage(filepath.string(),
-                                            filepath.stem().string());
+    return &sharedState.createBinaryPackage(pathToUTF8(filepath),
+                                            pathToUTF8(filepath.stem()));
   }
   // If this isn't a source package, bail out.
   if (!Filesystem::isMojoSourcePackagePath(filepath))
@@ -171,7 +172,7 @@ static ASTDecl *buildPackageDecl(const std::filesystem::path &filepath,
 
   // Otherwise, create a new package.
   std::string name = getNameForSourcePackage(filepath);
-  PackageASTDecl &package = sharedState.createPackage(filepath.string(), name);
+  PackageASTDecl &package = sharedState.createPackage(pathToUTF8(filepath), name);
   if (!outputNamespace.empty()) {
     SmallVector<StringRef> importPath(outputNamespace.begin(),
                                       outputNamespace.end());
@@ -193,7 +194,7 @@ buildModuleOrPackageDecl(const std::filesystem::path &path,
   if (path.extension() == ".mojo") {
     SourceMgr &sourceMgr = sharedState.getSourceMgr();
     std::string fullPath;
-    int fileId = sourceMgr.AddIncludeFile(path, SMLoc(), fullPath);
+    int fileId = sourceMgr.AddIncludeFile(pathToUTF8(path), SMLoc(), fullPath);
     if (!fileId)
       return nullptr;
     return buildModuleDecl(path, sourceMgr.getMemoryBuffer(fileId),
@@ -208,7 +209,7 @@ ASTDecl *MojoParserContext::parseFile(unsigned fileId,
 
   const llvm::MemoryBuffer *sourceBuf = sourceMgr.getMemoryBuffer(fileId);
   StringRef filepathStr = sourceBuf->getBufferIdentifier();
-  std::filesystem::path filepath(filepathStr.str());
+  auto filepath = pathFromUTF8(filepathStr);
 
   ASTDecl *moduleDecl = buildModuleDecl(filepath, sourceBuf, impl->sharedState);
   impl->sharedState.declResolver->resolveAllReferencedFrom(*moduleDecl);
@@ -256,7 +257,7 @@ ASTDecl *MojoParserContext::parseFileForLSP(unsigned fileId) {
 
   const llvm::MemoryBuffer *sourceBuf = sourceMgr.getMemoryBuffer(fileId);
   StringRef filepathStr = sourceBuf->getBufferIdentifier();
-  std::filesystem::path filepath(filepathStr.str());
+  auto filepath = pathFromUTF8(filepathStr);
 
   ASTDecl *moduleDecl = buildModuleDecl(filepath, sourceBuf, impl->sharedState);
   resolveForLSP(*impl->sharedState.declResolver, *moduleDecl);
@@ -292,7 +293,7 @@ ASTDecl *MojoParserContext::parseFileForCompletion(unsigned fileId,
 
   const llvm::MemoryBuffer *sourceBuf = sourceMgr.getMemoryBuffer(fileId);
   StringRef filepathStr = sourceBuf->getBufferIdentifier();
-  std::filesystem::path filepath(filepathStr.str());
+  auto filepath = pathFromUTF8(filepathStr);
 
   const char *bufStart = sourceBuf->getBufferStart();
   const char *bufEnd = sourceBuf->getBufferEnd();

@@ -29,6 +29,7 @@
 #include "Mojo/Support/CompilerProfiling.h"
 #include "Mojo/Support/Configuration.h"
 #include "Mojo/Support/FileUtils.h"
+#include "Mojo/Support/Path.h"
 #include "Mojo/ToolCommon/CLOptions.h"
 #include "Mojo/ToolCommon/CompilationOptions.h"
 #include "Mojo/ToolCommon/Debug.h"
@@ -1587,13 +1588,14 @@ static ErrorOr<BufferRef> createSharedObject(BufferRef buf,
   if (objFileOr.isError())
     return Error("failed to write object binary into a file");
 
-  std::string objFilePath = objFileOr->getPath().string();
+  std::string objFilePath = pathToUTF8(objFileOr->getPath());
   std::string sharedObjName =
-      objFileOr->getPath().stem().string() + libOutExt.str();
+      pathToUTF8(objFileOr->getPath().stem()) + libOutExt.str();
   std::error_code ec;
   std::filesystem::path sharedObjPath =
       std::filesystem::temp_directory_path(ec);
-  sharedObjPath = sharedObjPath / sharedObjName;
+  sharedObjPath /= pathFromUTF8(sharedObjName);
+  std::string outputPath = pathToUTF8(sharedObjPath);
 
   auto triple = llvm::Triple(options.targetTriple);
   std::string version = triple.getOSVersion().getAsString();
@@ -1625,7 +1627,7 @@ static ErrorOr<BufferRef> createSharedObject(BufferRef buf,
         args.push_back(options.emissionLinkOptions.c_str());
       args.push_back(objFilePath.c_str());
       args.push_back("-o");
-      args.push_back(sharedObjPath.c_str());
+      args.push_back(outputPath);
       return args;
     }
     // Build ELF linker args, plus any backend-specific arguments.
@@ -1636,7 +1638,7 @@ static ErrorOr<BufferRef> createSharedObject(BufferRef buf,
       args.push_back(options.emissionLinkOptions.c_str());
     args.push_back(objFilePath.c_str());
     args.push_back("-o");
-    args.push_back(sharedObjPath.c_str());
+    args.push_back(outputPath);
     return args;
   }();
 
@@ -1684,8 +1686,7 @@ static ErrorOr<BufferRef> createSharedObject(BufferRef buf,
 
   // Save to temp file if needed.
   if (failed(writeBytesToTempWithHash(options.saveTempsPrefix,
-                                      std::string(".") +
-                                          sharedObjPath.stem().c_str() + ".so",
+                                      "." + sharedObjName,
                                       (*sharedObjBufOr)->getBuffer())))
     return Error("failed to write shared object binary to saveTemps");
 

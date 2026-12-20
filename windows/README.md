@@ -1,7 +1,9 @@
 # Native Windows x64 port
 
-This experimental branch tracks Modular's Mojo sources. The full compiler
-does not build yet. There is no working mojo.exe in this branch.
+This experimental branch builds a native x64 Windows compiler with MSVC.
+The development build reports `Mojo 1.4.0.dev0 (deadbeef)`. The revision
+is a placeholder. This is an unoptimized build and precompiling the standard
+library can take several minutes.
 
 ## Reproduce the component tests
 
@@ -31,7 +33,7 @@ py -3.11 -m pip install --only-binary=:all: --target .win-tools ziglang==0.15.2
 The allocator DLL is only a component test artifact. It cannot run Mojo
 programs on its own.
 
-## Reproduce compiler analysis
+## Build the compiler
 
 Upstream pins a BuildBuddy Bazel distribution without a Windows executable.
 These commands use stock Windows Bazel 9.0.0 and skip the Unix build wrapper
@@ -48,31 +50,70 @@ if ((Get-FileHash .win-tools/bazel.exe).Hash -ne '463FAEE497DF2913854D8077678413
 ./windows/build.ps1 Analyze
 ```
 
-The Build action requests compilation of //Mojo:mojo after analysis.
-Both commands are development diagnostics until the native build is complete.
+Analyze checks the build graph only. Build requests //Mojo:mojo.
+Stage also builds the runtime and copies the compiler, import library,
+DLLs and std.mojoc into `windows/out/native`.
+
+```powershell
+./windows/build.ps1 Stage -ReuseServer
+./windows/mojo.cmd --version
+./windows/mojo.cmd --help
+./windows/mojo.cmd run Mojo/examples/hello.mojo
+./windows/mojo.cmd build Mojo/examples/hello.mojo -o windows/out/native/hello.exe
+./windows/out/native/hello.exe
+```
+
+The launcher scopes DLL lookup and Mojo configuration to the child process.
+For `build` it initializes the x64 Visual Studio environment. Keep the
+runtime DLLs next to generated executables or put their directory on PATH.
+The example prints `Hello, Mojo!` in both modes. To rebuild the example
+and check both outputs and exit codes, run `./windows/build.ps1 TestCompiler`
+after Stage. This test uses the staged compiler and requires no Bazel server.
 
 ## Native build status
-
-Bazel 9.0.0 completed analysis of //Mojo:mojo on x64 Windows with 287
-packages, 29,159 configured targets and one requested target. The Build
-action reaches MSVC compilation. A successful Analyze run executes no
-compiler actions and does not produce mojo.exe.
 
 The Windows configuration uses the system allocator for AsyncRT globals.
 It omits the unsupported LLDB tools from the launcher and disables Crashpad
 uploads and nonfatal crash dumps. LLVM fatal errors still go to stderr.
-The development launcher skips the Unix runtool initializer, so runtime
-path discovery needs verification once the compiler links.
-
-For an end-to-end check, build the compiler, run Mojo/examples/hello.mojo,
-then compile it to a standalone PE executable and run it from a fresh
-PowerShell session. None of those three checks has passed yet.
+MSVC reports LNK4217 warnings about imported symbols that resolve locally
+when the compiler links static LLVM components alongside runtime DLLs.
 
 Build requires Visual Studio C++ Build Tools with an x64 compiler and Windows
 SDK. The tested combination is MSVC 14.44 and SDK 10.0.26100.0. The script
 discovers VC via vswhere and accepts BAZEL_VC and MOJO_WINDOWS_BAZEL_ROOT.
 Run ./windows/build.ps1 Build to resume the incremental build.
 
+For shorter Windows development cycles, use the same Bazel flags and cache
+with a named target or the native runtime check.
+
+```powershell
+./windows/build.ps1 Build -Targets //Support:Globals -ReuseServer
+./windows/build.ps1 TestNative -ReuseServer
+```
+
+`-ReuseServer` keeps Bazel available for five idle minutes. Without it the
+script uses batch mode. Bazel runs up to four jobs by default. Use `-Jobs`
+to tune parallelism and `-KeepGoing` to build independent targets after
+the first error.
+
+The Windows script makes AMDGPU optional because compiling the generated
+register tables with MSVC consumed over 30 GB in a single process. Use
+`-WithAMDGPU` to restore the full backend list. Changing this option
+reconfigures LLVM and recompiles most C++ targets. The default build
+does not provide an AMDGPU code generator.
+
+`TestNative` requires x64 Python 3.8+ on PATH as
+`python` with the standard venv module. It builds AsyncRT globals, the MLRT
+compilation driver and CompilerRT using MSVC. It stages the runtime DLLs
+in `windows/out/native` under the names in their PE import tables, loads
+them in a fresh Python process and checks the
+initial CPU device and MAX context pointers, aligned allocation and CPython
+discovery in a virtual environment with spaces and non-ASCII characters in
+its path. It does not execute Mojo code.
+
 The Windows Protobuf bootstrap uses cmd.exe to invoke protoc directly.
 Both plugin.upb and plugin.upb_minitable outputs were generated. The
-standard library Win32 loader tests still require a working Mojo compiler.
+standard library Win32 loader tests and full upstream test suites remain
+unverified. The JIT resolves UCRT and kernel32 symbols and uses a local
+COFF image base for each graph. The smoke test does not cover exception
+unwinding through JIT code.

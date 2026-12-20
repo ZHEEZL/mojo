@@ -23,7 +23,8 @@ class StringRef;
 namespace M::Init {
 
 /// Register development signal handlers for crash reporting and debugging.
-/// Only active in non-production builds. This function sets up comprehensive
+/// Only active in non-production builds. Windows uses LLVM's native exception
+/// handler and stack printer. On POSIX this function sets up comprehensive
 /// signal handling for crash-like signals including SIGSEGV, SIGABRT, SIGFPE,
 /// SIGILL, SIGBUS, SIGTRAP, and SIGSYS.
 ///
@@ -34,7 +35,7 @@ void registerDevelopmentSignalHandler(llvm::StringRef programName);
 
 /// Enable Python stack traces in signal handlers using async-safe faulthandler.
 /// This configures the signal handler to use SIGUSR2 to trigger Python stack
-/// traces without GIL deadlock risks.
+/// traces without GIL deadlock risks. Has no effect on Windows.
 MODULAR_CXX_EXPORT void enablePythonStackTraceCallback();
 
 } // namespace M::Init

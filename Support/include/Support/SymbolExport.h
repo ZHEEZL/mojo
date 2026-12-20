@@ -22,7 +22,7 @@
 #ifdef MODULAR_BUILDING_LIBRARY
 #define MODULAR_VISIBILITY_EXPORT __declspec(dllexport)
 #else
-#define MODULAR_VISIBILITY_EXPORT __declspec(dllimport)
+#define MODULAR_VISIBILITY_EXPORT
 #endif
 #else
 #define MODULAR_VISIBILITY_EXPORT __attribute__((visibility("default")))

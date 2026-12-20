@@ -24,8 +24,20 @@ extern "C" {
 
 #include <stdint.h>
 
+// The HAL is a plugin ABI. Plugin shared libraries define and export these
+// entry points; hosts resolve them dynamically (dlopen/GetProcAddress) rather
+// than importing them, so consumers must not be given dllimport.
+#if defined(_WIN32) || defined(__CYGWIN__)
+#if defined(MODULAR_BUILDING_DRIVER)
+#define M_DRIVER_API_EXPORT __declspec(dllexport)
+#else
+#define M_DRIVER_API_EXPORT
+#endif
+#define M_DRIVER_API_LOCAL
+#else
 #define M_DRIVER_API_EXPORT __attribute__((visibility("default")))
 #define M_DRIVER_API_LOCAL __attribute__((visibility("hidden")))
+#endif
 
 /**
  * The major, minor, and patch version of the driver interface.

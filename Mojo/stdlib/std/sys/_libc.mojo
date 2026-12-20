@@ -82,6 +82,8 @@ comptime FilePtr = Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
 
 @inline(.always)
 def fdopen(fd: c_int, mode: CStringSpan[_]) -> FilePtr:
+    comptime if CompilationTarget.is_windows():
+        return external_call["_fdopen", FilePtr](fd, mode)
     return external_call["fdopen", FilePtr](fd, mode)
 
 
@@ -205,6 +207,8 @@ def _get_environ() -> (
 
 @inline(.always)
 def dup(oldfd: c_int) -> c_int:
+    comptime if CompilationTarget.is_windows():
+        return external_call["_dup", c_int](oldfd)
     return external_call["dup", c_int](oldfd)
 
 
@@ -283,6 +287,8 @@ def close(fd: c_int) -> c_int:
     """[`close()`](https://pubs.opengroup.org/onlinepubs/9799919799/functions/close.html)
     — close a file descriptor.
     """
+    comptime if CompilationTarget.is_windows():
+        return external_call["_close", c_int](fd)
     return external_call["close", c_int](fd)
 
 
@@ -291,6 +297,10 @@ def write(fd: c_int, buf: ImmOpaquePointer[_], nbyte: c_size_t) -> c_int:
     """[`write()`](https://pubs.opengroup.org/onlinepubs/9799919799/functions/write.html)
     — write to a file descriptor.
     """
+    comptime if CompilationTarget.is_windows():
+        return external_call["_write", c_int](
+            fd, buf, c_uint(min(nbyte, c_size_t(c_int.max)))
+        )
     return external_call["write", c_int](fd, buf, nbyte)
 
 

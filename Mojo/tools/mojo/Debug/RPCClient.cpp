@@ -13,6 +13,7 @@
 
 #include "RPCClient.h"
 #include "Mojo/Support/Configuration.h"
+#include "Mojo/Support/Path.h"
 #include "Support/Configuration.h"
 #include "Support/FileSystemExtras.h"
 #include "Support/Process.h"
@@ -277,7 +278,7 @@ static ErrorOrSuccess invokeRPC(bool dryRun, ArrayRef<int> ports,
                                       /*shouldClose=*/true,
                                       /*unbuffered=*/true);
   llvm::errs() << "[INFO] Additional logs can be found in "
-               << logFileOrErr->getPath()
+               << pathToUTF8(logFileOrErr->getPath())
                << ". Please include them when reporting bugs.\n\n";
   extraLogStream << "Server-side logs can be found in the `Mojo` section of "
                     "the `Output` tab of each VSCode Window.\n\n";

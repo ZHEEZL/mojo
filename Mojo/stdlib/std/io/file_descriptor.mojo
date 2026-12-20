@@ -27,6 +27,7 @@ from std.sys import CompilationTarget, is_gpu
 from std.ffi import (
     c_ssize_t,
     c_int,
+    c_uint,
     external_call,
 )
 
@@ -126,6 +127,19 @@ struct RawFileDescriptor(
         Args:
             bytes: The byte span to write to this file.
         """
+        comptime if CompilationTarget.is_windows():
+            # The UCRT takes a 32-bit count and returns a signed int.
+            var offset = 0
+            while offset < len(bytes):
+                var count = min(len(bytes) - offset, Int(c_int.max))
+                var n = external_call["_write", c_int](
+                    self._value, bytes.unsafe_ptr() + offset, c_uint(count)
+                )
+                assert n > 0, "expected amount of bytes not written"
+                if n <= 0:
+                    return
+                offset += Int(n)
+            return
         var written = external_call["write", c_ssize_t](
             self._value,
             bytes.unsafe_ptr(),
@@ -197,6 +211,8 @@ struct RawFileDescriptor(
 
         comptime if is_gpu():
             return False
+        elif CompilationTarget.is_windows():
+            return external_call["_isatty", c_int](self._value) != 0
         return external_call["isatty", c_int](self._value) != 0
 
     def close(self) raises IOError:

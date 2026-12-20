@@ -64,7 +64,11 @@ std::atomic<bool> &getRecordingGate() noexcept {
   return globals().recordingActive;
 }
 
+namespace {
 thread_local bool gThreadRegistered = false;
+} // namespace
+
+bool &getThreadRegistered() noexcept { return gThreadRegistered; }
 
 // Weak default: no profiler integration linked. The strong override lives
 // in the host glue; `weak` (not a config define) so a single build of this

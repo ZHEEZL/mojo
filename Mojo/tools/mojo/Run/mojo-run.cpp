@@ -64,7 +64,9 @@
 
 #include <optional>
 #include <signal.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 #ifdef __linux__
 #include <sys/prctl.h>
@@ -158,12 +160,16 @@ static ErrorOrSuccess executeMain(const State &state, ExecutionEngine &engine,
   auto runFn = [arguments](void *fnPtr) -> ErrorOrSuccess {
     using FnType = int (*)(int, const char *const *);
 
+#ifndef _WIN32
     pid_t pid = getpid();
+#endif
     int result = ((FnType)fnPtr)(arguments.size(), arguments.data());
+#ifndef _WIN32
     // A forked child has none of this process's threads, so it cannot run the
     // teardown, which joins them.
     if (getpid() != pid)
       _exit(result);
+#endif
     if (result)
       return Error("execution exited with a non-zero result: " + Twine(result));
     return M::success();

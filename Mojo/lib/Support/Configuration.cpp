@@ -146,8 +146,12 @@ StringRef MojoConfig::getLLDBPath() {
 //===----------------------------------------------------------------------===//
 
 StringRef MojoConfig::getCompilerRTPath() {
+#ifdef _WIN32
+  return getPath(STRINGIFY_MOJO_CONFIG(".compilerrt_path"), "lib/CompilerRT.dll");
+#else
   return getPath(STRINGIFY_MOJO_CONFIG(".compilerrt_path"),
                  "lib/" + PlatformLibrary::getSharedLibraryName("KGENCompilerRTShared"));
+#endif
 }
 
 StringRef MojoConfig::getCompilerRTTSanPath() {
@@ -218,7 +222,9 @@ void MojoConfig::appendSharedLibraryLinkArgs(SmallVectorImpl<StringRef> &args) {
   StringRef sharedLibsArg = getValue(STRINGIFY_MOJO_CONFIG(".shared_libs"));
   if (!sharedLibsArg.empty()) {
     sharedLibsArg.split(args, ',', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
-  } else {
+  }
+#ifndef _WIN32
+  else {
     // Mini-hack: We make up some imaginary config sections so that the config
     // will intern some strings for us. Otherwise, we'd have to intern the whole
     // string and then parse it back out.
@@ -227,6 +233,7 @@ void MojoConfig::appendSharedLibraryLinkArgs(SmallVectorImpl<StringRef> &args) {
     args.push_back("-Xlinker");
     args.push_back(getPath(STRINGIFY_MOJO_CONFIG(".shared_libs_lib"), "lib"));
   }
+#endif
 
   // The AsyncRT Mojo bindings ship in max-core, not in the mojo compiler
   // package, so a base Mojo install simply does not have them. Link them

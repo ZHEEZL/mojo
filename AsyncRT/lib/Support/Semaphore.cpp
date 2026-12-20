@@ -15,7 +15,15 @@
 #include "llvm/Support/ErrorHandling.h"
 #include <cassert>
 
-#if defined(__APPLE__)
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif defined(__APPLE__)
 #include <dispatch/dispatch.h>
 #else
 #include <cassert>
@@ -43,7 +51,9 @@ public:
   bool tryWait();
 
 private:
-#if defined(__APPLE__)
+#if defined(_WIN32)
+  HANDLE sema;
+#elif defined(__APPLE__)
   dispatch_semaphore_t sema;
 #else
   sem_t sema;
@@ -80,6 +90,64 @@ bool Semaphore::Impl::wait(int64_t timeoutNS) {
 
 bool Semaphore::Impl::tryWait() {
   return 0 == dispatch_semaphore_wait(sema, DISPATCH_TIME_NOW);
+}
+
+#elif defined(_WIN32)
+//===----------------------------------------------------------------------===//
+// Semaphore::Impl for Windows (Win32 semaphore object)
+//===----------------------------------------------------------------------===//
+
+Semaphore::Impl::Impl(ssize_t initialValue) {
+  assert(initialValue >= 0 && "semaphore initial value cannot be negative");
+  sema = CreateSemaphoreW(nullptr, static_cast<LONG>(initialValue), LONG_MAX,
+                          nullptr);
+  if (sema == nullptr)
+    llvm::report_fatal_error("Unable to initialize a Windows semaphore.");
+}
+
+Semaphore::Impl::~Impl() {
+  [[maybe_unused]] BOOL closed = CloseHandle(sema);
+  assert(closed && "Unable to destroy the Windows semaphore.");
+}
+
+void Semaphore::Impl::post() {
+  if (!ReleaseSemaphore(sema, 1, nullptr))
+    llvm::report_fatal_error("Unable to post a Windows semaphore.");
+}
+
+bool Semaphore::Impl::wait() {
+  DWORD rc = WaitForSingleObject(sema, INFINITE);
+  if (rc == WAIT_OBJECT_0)
+    return false;
+  llvm::report_fatal_error("WaitForSingleObject failed on a semaphore.");
+}
+
+bool Semaphore::Impl::wait(int64_t timeoutNS) {
+  int64_t timeoutMS = 0;
+  if (timeoutNS > 0) {
+    timeoutMS = timeoutNS / 1000000;
+    if (timeoutNS % 1000000 != 0)
+      ++timeoutMS;
+  }
+  if (timeoutMS >= INFINITE)
+    timeoutMS = INFINITE - 1;
+  DWORD rc = WaitForSingleObject(sema, static_cast<DWORD>(timeoutMS));
+  if (rc == WAIT_OBJECT_0)
+    return false;
+  if (rc == WAIT_TIMEOUT)
+    return true;
+  llvm::report_fatal_error(
+      "WaitForSingleObject failed for a reason other than timing out.");
+}
+
+bool Semaphore::Impl::tryWait() {
+  DWORD rc = WaitForSingleObject(sema, 0);
+  if (rc == WAIT_OBJECT_0)
+    return true;
+  if (rc == WAIT_TIMEOUT)
+    return false;
+  llvm::report_fatal_error(
+      "WaitForSingleObject failed for a reason other than timing out.");
 }
 
 #else

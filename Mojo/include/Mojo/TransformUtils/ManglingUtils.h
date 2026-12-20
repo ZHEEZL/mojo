@@ -15,6 +15,7 @@
 #define KGEN_TRANSFORMUTILS_MANGLINGUTILS_H
 
 #include "Support/LLVMCompilerForwardDecls.h"
+#include <string>
 
 namespace M::KGEN {
 class GeneratorOpInterface;

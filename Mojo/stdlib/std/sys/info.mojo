@@ -944,7 +944,9 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
         Returns:
             True if the target operating system is Windows.
         """
-        return Self._os() in ["windows", "win32"]
+        # Array membership needs bounds checks, which print diagnostics
+        # through the very I/O functions that query the target here.
+        return Self._os() == "windows" or Self._os() == "win32"
 
     @staticmethod
     def is_macos() -> Bool:

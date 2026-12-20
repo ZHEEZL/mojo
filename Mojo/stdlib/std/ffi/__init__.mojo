@@ -319,7 +319,7 @@ def _windows_error_message(error_code: UInt32) -> String:
         var message = _windows_wide_to_utf8(
             buffer.unsafe_ptr(), message_length
         )
-        if len(message) == 0:
+        if message.byte_length() == 0:
             return String(t"Windows error {error_code}")
         return message^
     else:

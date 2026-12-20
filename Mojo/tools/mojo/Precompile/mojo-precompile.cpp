@@ -24,6 +24,7 @@
 #include "Mojo/MojoParser/EntryPoint.h"
 #include "Mojo/Precompile/Precompile.h"
 #include "Mojo/Support/MojoPrecompiledFile.h"
+#include "Mojo/Support/Path.h"
 #include "Mojo/ToolCommon/CompilationOptions.h"
 #include "Mojo/ToolCommon/InitAllDialects.h"
 #include "Mojo/ToolCommon/OptionNormalizers.h"
@@ -110,15 +111,15 @@ static ErrorOr<bool> isExistingDirectory(const std::filesystem::path &path) {
   if (ec)
     return Error(
         llvm::formatv("could not determine if output path '{0}' exists: {1}",
-                      path, ec.message()));
+                      pathToUTF8(path), ec.message()));
   if (!exists)
     return false;
 
   bool isDirectory = std::filesystem::is_directory(path, ec);
   if (ec)
     return Error(llvm::formatv(
-        "could not determine if output path '{0}' is a directory: {1}", path,
-        ec.message()));
+        "could not determine if output path '{0}' is a directory: {1}",
+        pathToUTF8(path), ec.message()));
   return isDirectory;
 }
 
@@ -143,12 +144,12 @@ static ErrorOrSuccess parsePrecompileArgs(const State &state,
   // The package's name comes from its directory, so canonicalize first
   std::error_code ec;
   std::filesystem::path canonicalInput =
-      std::filesystem::weakly_canonical(pkgArgs.inputPath, ec);
+      std::filesystem::weakly_canonical(pathFromUTF8(pkgArgs.inputPath), ec);
   if (ec) {
     return Error("cannot canonicalize input path '" + pkgArgs.inputPath +
                  "': " + ec.message());
   }
-  std::string inputDirName = canonicalInput.filename().string();
+  std::string inputDirName = pathToUTF8(canonicalInput.filename());
   pkgArgs.sourceName = inputDirName;
 
   StringRef name;
@@ -160,7 +161,7 @@ static ErrorOrSuccess parsePrecompileArgs(const State &state,
       name = pkgArgs.sourceName;
     } else {
       // Otherwise, validate the output path and infer the package name from it.
-      std::filesystem::path outputPath(pkgArgs.outputPath);
+      auto outputPath = pathFromUTF8(pkgArgs.outputPath);
 
       // If the user has specified a directory, output an
       // "input-directory-name.mojoc" within that directory.
@@ -168,8 +169,8 @@ static ErrorOrSuccess parsePrecompileArgs(const State &state,
       if (isDirectoryOr.isError())
         return isDirectoryOr.takeError();
       if (*isDirectoryOr) {
-        outputPath = outputPath / (inputDirName + extension);
-        pkgArgs.outputPath = outputPath;
+        outputPath /= pathFromUTF8(inputDirName + extension);
+        pkgArgs.outputPath = pathToUTF8(outputPath);
       }
 
       if (outputPath.extension() != ".mojoc")

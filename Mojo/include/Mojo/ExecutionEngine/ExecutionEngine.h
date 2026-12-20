@@ -26,6 +26,7 @@
 #include "llvm/ExecutionEngine/Orc/TargetProcess/JITLoaderGDB.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Mangler.h"
+#include "llvm/Support/Compiler.h"
 #include "llvm/Support/TypeName.h"
 
 namespace llvm {
@@ -78,7 +79,7 @@ public:
   /// Disable ubsan function type check here because the function pointer might
   /// be jitted without ubsan, thus does not contain RTTI for ubsan to look up.
   template <typename ReturnT, typename... Args>
-  __attribute__((no_sanitize("function"))) ReturnT invoke(Args... args) {
+  LLVM_NO_SANITIZE("function") ReturnT invoke(Args... args) {
     // Cast the function pointer and invoke it directly.
     return ((ReturnT (*)(Args...))fn)(std::forward<Args>(args)...);
   }

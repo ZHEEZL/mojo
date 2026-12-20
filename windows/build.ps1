@@ -1,9 +1,15 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("Analyze", "Build", "TestABI", "TestRuntime")]
+    [ValidateSet("Analyze", "Build", "Stage", "TestABI", "TestRuntime", "TestNative", "TestCompiler")]
     [string]$Action = "Analyze",
     [string]$Bazel = "$PSScriptRoot/../.win-tools/bazel.exe",
-    [string]$Zig = "$PSScriptRoot/../.win-tools/ziglang/zig.exe"
+    [string]$Zig = "$PSScriptRoot/../.win-tools/ziglang/zig.exe",
+    [string[]]$Targets = @("//Mojo:mojo"),
+    [ValidateRange(1, 1024)]
+    [int]$Jobs = 4,
+    [switch]$WithAMDGPU,
+    [switch]$KeepGoing,
+    [switch]$ReuseServer
 )
 
 $ErrorActionPreference = "Stop"
@@ -20,7 +26,22 @@ try {
         New-Item -ItemType Directory -Force windows/out | Out-Null
         $env:ZIG_GLOBAL_CACHE_DIR = "$PWD/.win-tools/cache"
     }
-    if ($Action -eq "TestRuntime") {
+    if ($Action -eq "TestCompiler") {
+        $example = "Mojo/examples/hello.mojo"
+        $exe = "windows/out/native/hello.exe"
+        & ./windows/mojo.cmd build $example -o $exe
+        if ($LASTEXITCODE) { throw "Mojo build failed" }
+        $output = & $exe
+        if ($LASTEXITCODE -or ($output -join "`n") -cne "Hello, Mojo!") {
+            throw "Unexpected native output ($LASTEXITCODE): $output"
+        }
+        Write-Output "Passed native executable test."
+        $output = & ./windows/mojo.cmd run $example
+        if ($LASTEXITCODE -or ($output -join "`n") -cne "Hello, Mojo!") {
+            throw "Unexpected JIT output ($LASTEXITCODE): $output"
+        }
+        Write-Output "Passed JIT test."
+    } elseif ($Action -eq "TestRuntime") {
         $flags = @("-std=c++20", "-shared", "-DMODULAR_BUILDING_COMPILERRT",
                    "-DMODULAR_BUILDING_LIBRARY", "-ISupport/include",
                    "Mojo/lib/CompilerRT/Memory.cpp", "Support/lib/AlignedAlloc.cpp",
@@ -53,14 +74,22 @@ try {
         if ($LASTEXITCODE) { throw "Native C probe failed" }
         Write-Output "Passed Clang MSVC IR checks and native Windows C execution."
     } else {
-        $flags = @("--lockfile_mode=off", "--enable_bzlmod", "--@llvm-project//lldb:enable_python=false")
-        # Keep large Bazel outputs off the system drive. Reuse any existing
-        # repository cache from the legacy TEMP location when available.
+        if ($Action -in "TestNative", "Stage") {
+            $Targets = @("//AsyncRT:RuntimeGlobals", "//Mojo:CompilerRT", "//MLRT:Driver/Compilation")
+            if ($Action -eq "Stage") { $Targets += "//Mojo:mojo" }
+        }
+        $flags = @("--lockfile_mode=off", "--enable_bzlmod", "--@llvm-project//lldb:enable_python=false", "--incompatible_enable_proto_toolchain_resolution=false")
+        # Keep extracted dependencies in the output tree. Junctions into
+        # TEMP can silently lose source files during Windows disk cleanup.
+        $flags += "--repo_contents_cache="
+        $flags += "--@llvm-project//llvm:link_llvm_dylib=false"
+        if (-not $WithAMDGPU) {
+            $flags += "--repo_env=MOJO_WINDOWS_OPTIONAL_AMDGPU=1"
+        }
         $outputRoot = $env:MOJO_WINDOWS_BAZEL_ROOT
         if (-not $outputRoot) { $outputRoot = "$PSScriptRoot/../.win-tools/bazel-root" }
-        $legacyCache = "$env:TEMP/mjb/cache/repos/v1"
-        if (Test-Path $legacyCache) { $flags += @("--repository_cache=$legacyCache") }
-        if ($Action -eq "Analyze") { $flags += @("--nobuild", "--keep_going") }
+        if ($Action -eq "Analyze") { $flags += "--nobuild" }
+        if ($KeepGoing -or $Action -eq "Analyze") { $flags += "--keep_going" }
         # Locate the non-default MSVC installation for Bazel's toolchain
         # autodetection unless the caller already configured one.
         $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -74,8 +103,44 @@ try {
         # The upstream RC files request C++20 (and are skipped here); MSVC needs
         # its own spelling of the language-standard flag.
         $flags += @("--cxxopt=/std:c++20", "--host_cxxopt=/std:c++20")
-        & $Bazel --batch "--output_user_root=$outputRoot" --ignore_all_rc_files build //Mojo:mojo @flags
+        # Match common.bazelrc across consumers and host tools. MSVC's
+        # default __cplusplus value selects incompatible OTel wrapper types.
+        $flags += @("--@opentelemetry-cpp//api:with_cxx_stdlib=2017",
+                    "--experimental_propagate_custom_flag=@opentelemetry-cpp//api:with_cxx_stdlib")
+        # Use LLVM's export annotations on both sides of the DLL boundary.
+        # Auto-exporting LLVM would also export MSVC standard library templates.
+        $flags += "--per_file_copt=external/.*/llvm/lib/(Support|Demangle|BinaryFormat|TargetParser)/.*[.]cpp@/DLLVM_ENABLE_LLVM_EXPORT_ANNOTATIONS,/DLLVM_EXPORTS"
+        # The inline LLVM_ABI class raw_ldbg_ostream needs one exporting TU.
+        $flags += "--per_file_copt=external/.*/llvm/lib/Support/Debug[.]cpp@/FIllvm/Support/DebugLog.h"
+        # LLVM_MAKE_OPT_ID forwards variadic arguments before token pasting.
+        $flags += "--per_file_copt=external/.*/(llvm/lib/ToolDrivers|llvm/lib/ExecutionEngine/JITLink|llvm/tools|lld|clang/lib/Driver)/.*[.]cpp@/Zc:preprocessor"
+        $flags += "--per_file_copt=^(Mojo/tools/|Support/lib/Driver/).*[.]cpp@/Zc:preprocessor,/Zc:__cplusplus,/utf-8"
+        # LLVM MC, Option and Rewrite are linked statically into the compiler.
+        $flags += "--per_file_copt=^(Support|AsyncRT|Mojo/lib/CompilerRT|MLRT|Target)/.*[.]cpp,-^Support/lib/(MDialect|Driver|Compiler)/@/DLLVM_ENABLE_LLVM_EXPORT_ANNOTATIONS"
+        $startup = if ($ReuseServer) { "--max_idle_secs=300" } else { "--batch" }
+        # Concurrent MLIR compilations can exhaust the Windows commit limit.
+        & $Bazel $startup "--output_user_root=$outputRoot" --ignore_all_rc_files build "--jobs=$Jobs" @Targets @flags
         if ($LASTEXITCODE) { throw "Bazel $Action failed. See the first error above." }
+        if ($Action -in "TestNative", "Stage") {
+            $stage = "windows/out/native"
+            New-Item -ItemType Directory -Force $stage | Out-Null
+            Copy-Item bazel-bin/bazel/internal/LLVMSupport.dll $stage -Force
+            Copy-Item bazel-bin/Support/Globals.dll $stage -Force
+            Copy-Item bazel-bin/Mojo/CompilerRT.dll $stage -Force
+            Copy-Item bazel-bin/MLRT/Driver/Compilation.dll $stage -Force
+            # The generated import library uses the Bazel target name.
+            Copy-Item bazel-bin/AsyncRT/AsyncRTRuntimeGlobals.dll "$stage/RuntimeGlobals.dll" -Force
+            if ($Action -eq "Stage") {
+                Copy-Item bazel-bin/Mojo/CompilerRT.if.lib $stage -Force
+                Copy-Item bazel-bin/Mojo/tools/mojo/mojo.exe $stage -Force
+                Copy-Item bazel-bin/Mojo/stdlib/std/std.mojoc $stage -Force
+                & ./windows/mojo.cmd --version
+                if ($LASTEXITCODE) { throw "Staged compiler failed to start" }
+            } else {
+                & python windows/test_native.py
+                if ($LASTEXITCODE) { throw "Native DLL load test failed" }
+            }
+        }
     }
 } finally {
     $env:ZIG_GLOBAL_CACHE_DIR = $oldCache

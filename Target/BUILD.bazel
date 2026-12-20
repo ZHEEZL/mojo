@@ -24,6 +24,7 @@ modular_cc_library(
         "//MLRT:Driver/DriverPluginSpec",
         "//SDK:HAL",
         "//Support:Base",
+        "//Support:DLFcn",
         "//Support:SymbolExport",
         "@llvm-project//llvm:Support",
     ],

@@ -95,8 +95,11 @@ namespace Detail {
 // forever after on this thread.  Written only by
 // registerCurrentThreadSlow(). Per copy (unlike the gates, which are
 // process-global): re-running the registration once per copy per thread is
-// harmless (it is idempotent on the profiler side).
-extern MODULAR_CXX_EXPORT thread_local bool gThreadRegistered;
+// harmless (it is idempotent on the profiler side). Exposed through an
+// accessor because MSVC rejects dll-imported/dll-exported thread_local
+// variables (C2492); the accessor still returns the defining copy's
+// per-thread storage.
+MODULAR_CXX_EXPORT bool &getThreadRegistered() noexcept;
 
 // Slow path of registerCurrentThreadIfEnabled: registers the calling thread
 // with the profiler and sets gThreadRegistered.
@@ -166,7 +169,7 @@ const RangeSink *acquireRangeSink(SinkRequest request);
 // captions host-side activity tracks from its own processing thread, so the
 // threads that actually issue the device calls show up unnamed in the trace.
 inline void registerCurrentThreadIfEnabled() noexcept {
-  if (Detail::gThreadRegistered)
+  if (Detail::getThreadRegistered())
     return;
   if (!isRangeRecordingActive())
     return;

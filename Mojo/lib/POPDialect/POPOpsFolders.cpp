@@ -23,12 +23,18 @@
 #include "Mojo/POPDialect/POPUtils.h"
 #include "Support/LLVMCompilerForwardDecls.h"
 #include "Support/MDialect/MAttrs.h"
+#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
+#include "llvm/Support/Compiler.h"
 #include "llvm/Support/MathExtras.h"
-#include <limits>
-#include <mlir/IR/Diagnostics.h>
 #include <cstddef>
+#include <limits>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 using namespace M;
 using namespace KGEN;
@@ -2908,7 +2914,11 @@ static ErrorTreeOrSuccess interpreterWrite(ExternalCallOp op,
   ErrorOr<const void *> mem = state.getReadableMemory(buffer.getAddr(), size);
   if (mem)
     return ErrorTree(op.getLoc(), mem.takeError());
-  int numWritten = write(fdOr.get(), (const void *)*mem, size);
+#ifdef _WIN32
+  int numWritten = ::_write(static_cast<int>(fdOr.get()), *mem, size);
+#else
+  int numWritten = ::write(fdOr.get(), *mem, size);
+#endif
   if (auto simdType = dyn_cast<SIMDType>(resultType)) {
     auto simdAttr = SIMDAttr::get(numWritten, simdType);
     return state.mapResults(simdAttr);
@@ -2943,14 +2953,12 @@ static bool is64BitInteger(Type type, TargetInfoAttr target) {
   return dtype && (dtype->isInt() || dtype->isIndex() || dtype->isUIndex());
 }
 
-/// Call `entry`, a function from an interpreter library. The compiler runs
-/// only on x86-64 and AArch64 Linux and AArch64 macOS. Their C calling
-/// conventions pass the first six pointer or integer arguments in registers,
-/// so a library function that takes and returns only pointers and 64-bit
-/// integers can be called through one six-argument pointer type. That type
+/// Call `entry`, a function from an interpreter library. On supported hosts,
+/// pointers and 64-bit integers use the same argument slots. Windows x64
+/// passes the fifth and sixth arguments on the stack. The six-argument type
 /// differs from the library function's, so UBSan's function type check is off
 /// here.
-__attribute__((no_sanitize("function"))) static ErrorTreeOrSuccess
+LLVM_NO_SANITIZE("function") static ErrorTreeOrSuccess
 interpretLibraryCall(ExternalCallOp op, void *entry,
                      ArrayRef<Attribute> operands, InterpreterState &state) {
   constexpr size_t kMaxArgs = 6;
@@ -2999,7 +3007,7 @@ interpretLibraryCall(ExternalCallOp op, void *entry,
   for (auto [slot, realAddr] : llvm::zip_equal(pointerSlots, *realAddrs))
     args[slot] = reinterpret_cast<uintptr_t>(realAddr);
 
-  // A library function ignores the registers past its own arguments, so one
+  // A library function ignores the slots past its own arguments, so one
   // call shape fits every arity up to `kMaxArgs`.
   args.resize(kMaxArgs, 0);
   using EntryFn =

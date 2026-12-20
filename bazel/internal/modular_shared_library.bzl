@@ -113,7 +113,12 @@ def modular_shared_library(
         deps = deps,
         internal_deps = internal_deps,
         includes = includes,
-        local_defines = local_defines + ["MODULAR_BUILDING_LIBRARY"],
+        # On Windows, dllexport on a class also instantiates inline methods
+        # from other DLLs. Export the objects owned by this link instead.
+        local_defines = local_defines + select({
+            "@platforms//os:windows": [],
+            "//conditions:default": ["MODULAR_BUILDING_LIBRARY"],
+        }),
         tags = tags,
         **(common | kwargs),
     )
@@ -123,9 +128,16 @@ def modular_shared_library(
         deps = [":" + name + ".static"] + exports,
         dynamic_deps = dynamic_deps,
         exports_filter = exports_filter,
-        shared_lib_name = shared_lib_name or "lib" + (output_name or name) + select({
-            "@platforms//os:macos": ".dylib",
-            "//conditions:default": ".so",
+        features = select({
+            "@platforms//os:windows": ["windows_export_all_symbols"],
+            "//conditions:default": [],
+        }),
+        # Bazel's generated .def names the DLL after the target, and MSVC
+        # embeds that name in every consumer's import table.
+        shared_lib_name = shared_lib_name or select({
+            "@platforms//os:windows": name + ".dll",
+            "@platforms//os:macos": "lib" + (output_name or name) + ".dylib",
+            "//conditions:default": "lib" + (output_name or name) + ".so",
         }),
         user_link_flags = linkopts,
         additional_linker_inputs = additional_linker_inputs,

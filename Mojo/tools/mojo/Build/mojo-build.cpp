@@ -27,6 +27,7 @@
 #include "Mojo/POPDialect/POPTypes.h"
 #include "Mojo/Support/Configuration.h"
 #include "Mojo/Support/Constants.h"
+#include "Mojo/Support/Path.h"
 #include "Mojo/ToolCommon/CompilationOptions.h"
 #include "Mojo/ToolCommon/InitAllDialects.h"
 #include "Support/Compiler/Diags.h"
@@ -383,13 +384,10 @@ static int linkOutput(LinkProduct product, const State &state,
     defaultOutputName = (inputBaseName + ".o").str();
   else
     defaultOutputName = (inputBaseName + binaryExt).str(); // kExecutable
-  // Validate this is a valid filename using the `path` ctor.
-  defaultOutputName = std::filesystem::path(defaultOutputName).filename();
-
+  auto filename = pathFromUTF8(defaultOutputName).filename();
   std::error_code ec;
-  std::filesystem::path cwd = std::filesystem::current_path(ec);
-  if (!ec)
-    defaultOutputName = cwd.append(defaultOutputName);
+  auto cwd = std::filesystem::current_path(ec);
+  defaultOutputName = pathToUTF8(ec ? filename : cwd / filename);
 
   // Invoke the system linker to link the archive into an executable or produce
   // a dynamic library using the provided output filename argument. The
@@ -405,11 +403,11 @@ static int linkOutput(LinkProduct product, const State &state,
 
   // Check that the parent directory of the output exists.
   auto outputDirPath =
-      std::filesystem::absolute(outputName.str(), ec).parent_path();
+      std::filesystem::absolute(pathFromUTF8(outputName), ec).parent_path();
   if (!std::filesystem::exists(outputDirPath, ec) || ec) {
     return state.reportError(
         llvm::formatv("unable to write file. The path '{0}' does not exist.",
-                      outputDirPath.string()));
+                      pathToUTF8(outputDirPath)));
   }
 
   // Resolve the linker path.
@@ -441,13 +439,29 @@ static int linkOutput(LinkProduct product, const State &state,
     return state.reportError("unable to write temporary files for linking: " +
                              Twine(archiveFileOr.getError()));
   }
-  std::string archivePath = archiveFileOr->getPath().string();
+  std::string archivePath = pathToUTF8(archiveFileOr->getPath());
 
   // Resolve the path to the CompilerRT library.
   StringRef compilerRTPath = config.getCompilerRTPath();
 
-  if (!std::filesystem::exists(compilerRTPath.str(), ec) || ec)
+  if (!std::filesystem::exists(pathFromUTF8(compilerRTPath), ec) || ec)
     return state.reportError("unable to locate Mojo CompilerRT library");
+
+#ifdef _WIN32
+  // The JIT loads the DLL, but link.exe takes the associated import library.
+  llvm::SmallString<256> importLibrary(compilerRTPath);
+  if (llvm::sys::path::extension(compilerRTPath).equals_insensitive(".dll")) {
+    llvm::sys::path::replace_extension(importLibrary, "if.lib");
+    if (!std::filesystem::exists(pathFromUTF8(importLibrary), ec)) {
+      importLibrary = compilerRTPath;
+      llvm::sys::path::replace_extension(importLibrary, "lib");
+    }
+    if (!std::filesystem::exists(pathFromUTF8(importLibrary), ec))
+      return state.reportError("unable to locate Mojo CompilerRT import library");
+    compilerRTPath = importLibrary;
+  }
+  std::string wholeArchive = "/WHOLEARCHIVE:" + archivePath;
+#endif
 
   // With TSan, link the TSan builds of the runtime globals library,
   // CompilerRT and libMDriver. The default runtime globals library uses
@@ -464,11 +478,11 @@ static int linkOutput(LinkProduct product, const State &state,
     StringRef driverPath = config.getMDriverTSanPath();
     compilerRTPath = config.getCompilerRTTSanPath();
     for (StringRef path : {runtimeGlobalsPath, driverPath, compilerRTPath}) {
-      if (!std::filesystem::exists(path.str(), ec) || ec)
+      if (!std::filesystem::exists(pathFromUTF8(path), ec) || ec)
         return state.reportError(
             "unable to locate the ThreadSanitizer runtime library " + path);
-      std::string dir =
-          std::filesystem::absolute(path.str(), ec).parent_path().string();
+      auto absolutePath = std::filesystem::absolute(pathFromUTF8(path), ec);
+      std::string dir = pathToUTF8(absolutePath.parent_path());
       if (!llvm::is_contained(tsanRuntimeDirs, dir))
         tsanRuntimeDirs.push_back(std::move(dir));
     }
@@ -494,6 +508,9 @@ static int linkOutput(LinkProduct product, const State &state,
     // bindings case, the exported function symbols otherwise wouldn't appeared
     // "used" by the linker, and so it would get aggressively removed.
 
+#ifdef _WIN32
+    return SmallVector<StringRef>{*linker, "/DLL", wholeArchive, compilerRTPath};
+#else
     SmallVector<StringRef> linkerInvocation{*linker, "-shared"};
 
 #if defined(__APPLE__)
@@ -510,6 +527,7 @@ static int linkOutput(LinkProduct product, const State &state,
     linkerInvocation.push_back("-o");
     linkerInvocation.push_back(outputName);
     return linkerInvocation;
+#endif
   }();
 
   // Add other shared libs
@@ -519,7 +537,8 @@ static int linkOutput(LinkProduct product, const State &state,
   std::string outputArg = ("/out:" + outputName).str();
   linkerArgs.emplace_back(outputArg);
   linkerArgs.emplace_back("/nologo");
-  linkerArgs.emplace_back("/SUBSYSTEM:CONSOLE");
+  if (product == LinkProduct::kExecutable)
+    linkerArgs.emplace_back("/SUBSYSTEM:CONSOLE");
 
   // Ignore `no object files specified; libraries used` warnings.
   linkerArgs.emplace_back("/IGNORE:4001");
@@ -554,6 +573,8 @@ static int linkOutput(LinkProduct product, const State &state,
   // Apply options for stripping unused code.
 #if defined(__APPLE__)
   linkerArgs.emplace_back("-Wl,-dead_strip");
+#elif defined(_WIN32)
+  linkerArgs.emplace_back("/OPT:REF");
 #else
   linkerArgs.emplace_back("-Wl,--gc-sections");
 #endif // defined(__APPLE__)
@@ -579,7 +600,9 @@ static int linkOutput(LinkProduct product, const State &state,
   // Propagate any user-supplied linker flags. Add these last so they take
   // precedence.
   for (const auto &extraArg : extraLinkerArgs) {
+#ifndef _WIN32
     linkerArgs.emplace_back("-Xlinker");
+#endif
     linkerArgs.emplace_back(extraArg.c_str());
   }
 

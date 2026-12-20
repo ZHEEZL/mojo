@@ -18,6 +18,7 @@
 #include "Target/DriverPlugin.h"
 
 #include "MLRT/Driver/DeviceContext/DriverPluginSpec.h"
+#include "Support/DLFcn.h"
 #include "Target/DriverCreate.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -25,7 +26,6 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <cstdlib>
-#include <dlfcn.h>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -224,12 +224,12 @@ ErrorOr<DriverRef> Driver::Get(int64_t id) {
 
 // ===== Public Plugin API ===== //
 
-MODULAR_CXX_EXPORT void ensurePluginsLoaded() {
+void ensurePluginsLoaded() {
   static auto _ = loadPlugins();
   (void)_;
 }
 
-MODULAR_CXX_EXPORT ErrorOr<int> loadPlugins() {
+ErrorOr<int> loadPlugins() {
   std::lock_guard<std::mutex> lock(pluginMutex());
 
   auto envOr = llvm::sys::Process::GetEnv("MODULAR_DRIVER_PLUGINS");
@@ -267,7 +267,7 @@ MODULAR_CXX_EXPORT ErrorOr<int> loadPlugins() {
   return loaded;
 }
 
-MODULAR_CXX_EXPORT ErrorOr<M::Driver::DeviceRef>
+ErrorOr<M::Driver::DeviceRef>
 getDevice(StringRef api, int id, int64_t deviceMemoryLimit) {
   DriverImpl *impl = findDriverForApi(api);
   if (!impl)
@@ -284,7 +284,7 @@ getDevice(StringRef api, int id, int64_t deviceMemoryLimit) {
   return M::Driver::DeviceRef::copy(device);
 }
 
-MODULAR_CXX_EXPORT int deviceCount(StringRef api) {
+int deviceCount(StringRef api) {
   DriverImpl *impl = findDriverForApi(api);
   if (!impl)
     return 0;
@@ -296,11 +296,11 @@ MODULAR_CXX_EXPORT int deviceCount(StringRef api) {
   return static_cast<int>(count);
 }
 
-MODULAR_CXX_EXPORT bool hasPluginForApi(StringRef api) {
+bool hasPluginForApi(StringRef api) {
   return findDriverForApi(api) != nullptr;
 }
 
-MODULAR_CXX_EXPORT ErrorOr<std::pair<std::string, std::string>>
+ErrorOr<std::pair<std::string, std::string>>
 getArchFromPlugins() {
   for (auto &driver : driverList()) {
     if (driver->apiName_.empty())
@@ -314,7 +314,7 @@ getArchFromPlugins() {
   return Error("No plugin provided architecture information");
 }
 
-MODULAR_CXX_EXPORT ErrorOr<std::unique_ptr<CompilationDevice>>
+ErrorOr<std::unique_ptr<CompilationDevice>>
 getCompilationDevice(StringRef api, StringRef arch) {
   // Virtual-device mode reaches here without having created a real device, so
   // nothing else has loaded the plugins yet and the API map would be empty.

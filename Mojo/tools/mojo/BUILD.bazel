@@ -96,16 +96,21 @@ alias(
     visibility = ["//visibility:private"],
 )
 
-_MOJO_DYNAMIC_DEPS = [
-    "//AsyncRT:RuntimeGlobals",
-    "//MLRT:Driver/Compilation",
-    "//Mojo:KGENPassCLOptions",
-    "//Mojo:TargetTraitsShared",
-    "//Support:Globals",
-    "//bazel/internal:MLIR",
-    "@llvm-project//clang:clangBasic",
-    "@llvm-project//llvm:LLVM",
-]
+# The upstream LLVM and MLIR shared libraries rely on ELF/Mach-O visibility.
+# Link the compiler's C++ dependencies directly for the Windows bootstrap.
+_MOJO_DYNAMIC_DEPS = select({
+    "@platforms//os:windows": [],
+    "//conditions:default": [
+        "//AsyncRT:RuntimeGlobals",
+        "//MLRT:Driver/Compilation",
+        "//Mojo:KGENPassCLOptions",
+        "//Mojo:TargetTraitsShared",
+        "//Support:Globals",
+        "//bazel/internal:MLIR",
+        "@llvm-project//clang:clangBasic",
+        "@llvm-project//llvm:LLVM",
+    ],
+})
 
 modular_cc_library(
     name = "mojo_common",

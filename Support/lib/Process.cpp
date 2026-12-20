@@ -32,6 +32,7 @@
 #endif // __APPLE__
 
 #ifdef _WIN32
+#include "llvm/Support/ConvertUTF.h"
 #include <windows.h>
 #endif
 
@@ -42,17 +43,20 @@ LogicalResult M::setProcessEnv(StringRef name, StringRef value,
 #ifdef _WIN32
   if (!overwrite && llvm::sys::Process::GetEnv(name))
     return success();
-  int result = SetEnvironmentVariableA(name.str().data(), value.str().data());
-  return success(result != 0);
+  // LLVM paths are UTF-8 even when the Windows ANSI code page is not.
+  std::wstring wideName, wideValue;
+  if (!llvm::ConvertUTF8toWide(name, wideName) ||
+      !llvm::ConvertUTF8toWide(value, wideValue))
+    return failure();
+  return success(
+      SetEnvironmentVariableW(wideName.c_str(), wideValue.c_str()) != 0);
 #else
   int result = setenv(name.str().data(), value.str().data(), overwrite);
   return success(result == 0);
 #endif
 }
 
-#if defined(_WIN32)
-extern char **_environ;
-#else
+#ifndef _WIN32
 extern char **environ;
 #endif
 

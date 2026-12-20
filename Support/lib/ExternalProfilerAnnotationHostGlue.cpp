@@ -310,16 +310,11 @@ static constexpr ExternalProfilerAnnotationSink kSink = {
     .isEnabled = sinkIsEnabled,
 };
 
-#endif // !_WIN32
-
 /// Strong override of the weak default in ExternalProfilerAnnotation.cpp
 /// (see the file header).
 const ExternalProfilerAnnotationSink *acquireExternalProfilerAnnotationSink() {
-#ifdef _WIN32
-  return nullptr;
-#else
   return &kSink;
-#endif
 }
+#endif // !_WIN32: MSVC links the default sink in ExternalProfilerAnnotation.cpp.
 
 } // namespace M::Profiling::Detail

@@ -165,7 +165,8 @@ def _mojo_test_environment_implementation(ctx):
 
             # Matched on the library rather than the target name, because these
             # arrive through a merged CcInfo that no longer carries labels.
-            if "KGENCompilerRTShared" in library.dynamic_library.basename:
+            basename = library.dynamic_library.basename
+            if "KGENCompilerRTShared" in basename or basename == "CompilerRT.dll":
                 compilerrt = library.dynamic_library
 
             path = library.dynamic_library.path
