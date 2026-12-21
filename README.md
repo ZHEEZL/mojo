@@ -1,11 +1,48 @@
 # Mojo for Windows x64
 
-This experimental fork of [Modular](https://github.com/modular/modular)
-builds the Mojo compiler and standard library natively on Windows.
-You can run a Mojo program through the JIT or compile it into a Windows
-x64 executable. Both paths work without WSL.
+**Status: experimental preview · Native CPU execution works · GPU support is experimental**
 
-[Build guide](windows/README.md) · [Mojo examples](Mojo/examples) · [Language documentation](https://mojolang.org/docs/)
+This community fork of [Modular](https://github.com/modular/modular) runs
+Mojo directly on Windows x64 without WSL. Run a program with the JIT or
+compile it to a Windows executable and ship the required runtime DLLs alongside it.
+
+[Build from source](#build-from-source) · [Run your first program](#run-your-first-program) · [Build guide](windows/README.md) · [Mojo documentation](https://mojolang.org/docs/)
+
+## Project readiness
+
+**Ready for local CPU development and testing.** Try the examples, file I/O
+and Windows DLL calls. Validate your own dependencies before deploying an
+application. The full upstream test suite and MAX workloads remain unverified.
+
+| Area | Evidence from Windows x64 testing |
+| --- | --- |
+| Compiler and runtime | The same Hello World program passed through the JIT and as a compiled `.exe`. |
+| Standard library | 50/50 selected tests passed for C type widths, timers, DLL loading and I/O errors. |
+| Files and paths | Tests passed for Unicode paths, file I/O, directories, symlinks and junctions. UNC tests cover path parsing only. |
+| Extended coverage | 12 of 14 suites completed in the recorded run. Two stopped during JIT symbol resolution. |
+| Debugging | The Windows launcher omits LLDB and Crashpad. JIT exception unwinding still needs testing. |
+
+The extended run could not start `bit/test_bit` (128-bit division and
+remainder helpers) or `collections/test_bitset` (POSIX process functions).
+Both need a successful rerun before they count as passing.
+
+### Local development builds
+
+The following results come from local builds beyond
+[`942d80e8`](https://github.com/ZHEEZL/mojo/commit/942d80e8). That checkout
+supports the CPU workflow below. Later features require the corresponding
+changes to the build scripts and sources.
+
+- **Optimized build and Python.** The optimized compiler passed JIT and
+  executable checks. Selected CPython interop tests passed on Windows x64.
+- **Packaging.** The portable ZIP and unsigned per-user MSI were tested
+  locally. The MSI 1.4.5 check covered upgrade, execution, uninstall and
+  preservation of user data. The package version is separate from the
+  compiler's development version, `1.4.0.dev0`.
+- **NVIDIA.** A separate NVPTX build produced a kernel tested on an RTX 5070
+  Laptop GPU. A native Mojo host launched it through the CUDA Driver API.
+  All 64 outputs matched. Full MAX GPU runtime support remains unverified.
+  The default build omits AMDGPU.
 
 ## Build from source
 
@@ -48,22 +85,30 @@ Both runs print `Hello, Mojo!`. The executable depends on the runtime DLLs
 in `windows/out/native`. Keep them beside the executable or add their
 directory to `PATH` for the process.
 
-## What works today
+## Verify your build
 
-- `./windows/build.ps1 TestCompiler` checks the output and exit codes of
-  both the JIT and the compiled example after staging.
-- `./windows/build.ps1 TestStdlib` runs the Mojo tests for C type widths,
-  timers, sleep and dynamic library loading against the staged compiler.
-- `./windows/build.ps1 TestFile` checks Unicode file paths, byte reads and
-  writes, 64-bit seeks and file errors through both the JIT and a native executable.
-- `./windows/build.ps1 TestNative` checks DLL loading, runtime initialization,
-  aligned allocation and CPython discovery.
-- [Component tests](windows/README.md#reproduce-the-component-tests) cover
-  the Windows x64 C ABI, memory allocation and Unicode DLL paths.
+After `Stage`, run these checks from the repository root in x64 PowerShell.
 
-This is an unoptimized development build. LLDB and Crashpad are disabled,
-and the default configuration omits AMDGPU. The full upstream test suite
-and MAX workloads remain unverified on Windows.
+```powershell
+./windows/build.ps1 TestCompiler
+./windows/build.ps1 TestStdlib
+./windows/build.ps1 TestFile
+./windows/build.ps1 TestPaths
+./windows/build.ps1 TestLinks
+```
+
+`TestCompiler` checks output and exit codes. `TestStdlib` runs the selected
+standard library suites. The remaining commands exercise Windows file and
+directory operations. See the [build guide](windows/README.md) for
+prerequisites, component tests and additional options in your checkout.
+
+The default configuration uses Bazel fastbuild. If your build script
+supports `-Optimized`, use the matching launcher for that build.
+
+```powershell
+./windows/build.ps1 Stage -Optimized -ReuseServer
+./windows/out/opt/mojo.cmd run Mojo/examples/hello.mojo
+```
 
 ## Upstream project
 
