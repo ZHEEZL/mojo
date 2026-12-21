@@ -1419,14 +1419,16 @@ modular_cc_library(
     alwayslink = True,
 )
 
-# NVPTX is built outside the per-target globs because only
-# :mojo-compiler-nvptx-plugin links it.
+# Keep NVPTX out of the default compiler. The plugin and the optional
+# Windows binary use different registration mechanisms.
 modular_cc_library(
     name = "NVPTXTraits",
     srcs = glob(
         ["lib/Target/max_license/NVPTX/*.cpp"],
-        # Owned by :mojo-compiler-nvptx-plugin.
-        exclude = ["lib/Target/max_license/NVPTX/NVPTXPlugin.cpp"],
+        exclude = [
+            "lib/Target/max_license/NVPTX/NVPTXPlugin.cpp",
+            "lib/Target/max_license/NVPTX/RegisterNVPTXTraits.cpp",
+        ],
     ),
     hdrs = glob(["lib/Target/max_license/NVPTX/*.h"]),
     strip_include_prefix = "lib",
@@ -1435,6 +1437,16 @@ modular_cc_library(
         "@llvm-project//llvm:Support",
         "@llvm-project//llvm:TargetParser",
     ],
+)
+
+modular_cc_library(
+    name = "NVPTXTraitsRegistration",
+    srcs = ["lib/Target/max_license/NVPTX/RegisterNVPTXTraits.cpp"],
+    deps = [
+        ":NVPTXTraits",
+        ":TargetTraits",
+    ],
+    alwayslink = True,
 )
 
 modular_cc_library(

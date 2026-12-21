@@ -25,9 +25,11 @@
 
 #ifdef _WIN32
 #include "llvm/ADT/SmallString.h"
+#include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/FileUtilities.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include <cstdlib>
 #endif
 
 using namespace M;
@@ -121,9 +123,19 @@ KGEN_CompilerRT_Python_SetPythonPath() {
 
   // `PYTHONEXECUTABLE` enables multiprocessing, and adding virtual environment
   // site-modules. Not strictly required in an environment with no executable.
-  if (!pythonBin.empty())
+  if (!pythonBin.empty()) {
+#ifdef _WIN32
+    // CPython reads the UCRT environment during Py_Initialize. Updating
+    // only the Win32 environment leaves its cached executable path stale.
+    std::wstring wideBin;
+    if (!llvm::ConvertUTF8toWide(pythonBin, wideBin) ||
+        _wputenv_s(L"PYTHONEXECUTABLE", wideBin.c_str()) != 0)
+      return "cannot set `PYTHONEXECUTABLE`";
+#else
     if (failed(setProcessEnv("PYTHONEXECUTABLE", pythonBin)))
-      return "cannot set `PYTHONEXECUTABLE` to";
+      return "cannot set `PYTHONEXECUTABLE`";
+#endif
+  }
 
   // If `MOJO_PYTHON_LIBRARY` is not set, run a Python script to find it.
   auto libpython = llvm::sys::Process::GetEnv("MOJO_PYTHON_LIBRARY");

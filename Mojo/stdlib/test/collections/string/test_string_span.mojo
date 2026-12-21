@@ -1179,6 +1179,22 @@ def test_is_ascii_digit() raises:
     assert_true(StringSpan("123").is_ascii_digit())
     assert_false(StringSpan("asdg").is_ascii_digit())
     assert_false(StringSpan("123asdg").is_ascii_digit())
+    assert_false(StringSpan("１２３").is_ascii_digit())
+    assert_false(StringSpan("0/9").is_ascii_digit())
+    assert_false(StringSpan("0:9").is_ascii_digit())
+
+
+def test_ascii_scan_boundaries() raises:
+    comptime width = simd_width_of[DType.uint8]()
+    for n in range(0, 9 * width + 2):
+        var digits = String("9") * n
+        assert_equal(StringSpan(digits).is_ascii_digit(), n != 0)
+        assert_equal(digits.count("9"), n)
+        var mixed = digits + "é\0" + digits
+        assert_false(StringSpan(mixed).is_ascii_digit())
+        assert_equal(mixed.count("9"), 2 * n)
+        assert_equal(mixed.count("\0"), 1)
+        assert_equal(mixed.count("é"), 1)
 
 
 def test_is_ascii_printable() raises:

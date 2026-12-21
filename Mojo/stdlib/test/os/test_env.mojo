@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.os import getenv, setenv, unsetenv
+from std.sys import CompilationTarget
 
 from std.testing import TestSuite, assert_equal
 
@@ -42,6 +43,22 @@ def test_unsetenv() raises:
     assert_equal(getenv("NEW_VAR"), "FOO")
     assert_equal(unsetenv("NEW_VAR"), True)
     assert_equal(getenv("NEW_VAR"), "")
+
+
+def test_windows_unicode_environment() raises:
+    comptime if CompilationTarget.is_windows():
+        var key = String("MOJO_TEST_ПУТЬ")
+        var value = String("данные/目录/") * 60
+        assert_equal(setenv(key, value), True)
+        try:
+            assert_equal(getenv(key), value)
+            assert_equal(setenv(key, ""), True)
+            assert_equal(getenv(key, "missing"), "")
+            assert_equal(setenv(key, "ignored", False), True)
+            assert_equal(getenv(key, "missing"), "")
+        finally:
+            _ = unsetenv(key)
+        assert_equal(getenv(key, "missing"), "missing")
 
 
 def main() raises:

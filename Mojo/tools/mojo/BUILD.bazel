@@ -183,6 +183,22 @@ modular_cc_binary(
     deps = [":mojo_common"],
 )
 
+# The Windows bootstrap links LLVM and MLIR statically. Use a single
+# registry instead of loading a second copy of both libraries in a plugin.
+modular_cc_binary(
+    name = "mojo-nvidia",
+    linkopts = _MOJO_LINKOPTS,
+    malloc = ":mojo_malloc",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        ":mojo_common",
+        "//Mojo:NVPTXBackend",
+        "//Mojo:NVPTXLowering",
+        "//Mojo:NVPTXTraitsRegistration",
+    ],
+)
+
 modular_cc_binary(
     name = "mojo-full",
     data = [

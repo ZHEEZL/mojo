@@ -19,12 +19,12 @@ application. The full upstream test suite and MAX workloads remain unverified.
 | Compiler and runtime | The same Hello World program passed through the JIT and as a compiled `.exe`. |
 | Standard library | 50/50 selected tests passed for C type widths, timers, DLL loading and I/O errors. |
 | Files and paths | Tests passed for Unicode paths, file I/O, directories, symlinks and junctions. UNC tests cover path parsing only. |
-| Extended coverage | 12 of 14 suites completed in the recorded run. Two stopped during JIT symbol resolution. |
+| Extended coverage | 14 selected suites cover algorithms, Base64, bit operations, collections and strings. |
 | Debugging | The Windows launcher omits LLDB and Crashpad. JIT exception unwinding still needs testing. |
 
-The extended run could not start `bit/test_bit` (128-bit division and
-remainder helpers) or `collections/test_bitset` (POSIX process functions).
-Both need a successful rerun before they count as passing.
+The Windows runtime provides signed 128-bit division and remainder helpers.
+The [extended checks](windows/README.md#extended-checks) run BitSet bounds
+violations in separate Windows processes.
 
 ### Local development builds
 
@@ -36,7 +36,7 @@ changes to the build scripts and sources.
 - **Optimized build and Python.** The optimized compiler passed JIT and
   executable checks. Selected CPython interop tests passed on Windows x64.
 - **Packaging.** The portable ZIP and unsigned per-user MSI were tested
-  locally. The MSI 1.4.5 check covered upgrade, execution, uninstall and
+  locally. The MSI check covered upgrade, execution, uninstall and
   preservation of user data. The package version is separate from the
   compiler's development version, `1.4.0.dev0`.
 - **NVIDIA.** A separate NVPTX build produced a kernel tested on an RTX 5070
@@ -92,6 +92,9 @@ After `Stage`, run these checks from the repository root in x64 PowerShell.
 ```powershell
 ./windows/build.ps1 TestCompiler
 ./windows/build.ps1 TestStdlib
+./windows/build.ps1 TestExtended -KeepGoing
+./windows/build.ps1 TestInt128
+./windows/build.ps1 TestPython
 ./windows/build.ps1 TestFile
 ./windows/build.ps1 TestPaths
 ./windows/build.ps1 TestLinks

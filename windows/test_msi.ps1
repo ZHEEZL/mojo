@@ -1,0 +1,106 @@
+param(
+    [Parameter(Mandatory)][string]$Msi,
+    [string]$PreviousMsi,
+    [string]$ExpectedCompiler,
+    [string]$ExpectedZip
+)
+
+$ErrorActionPreference = 'Stop'
+$package = (Resolve-Path -LiteralPath $Msi).Path
+$key = 'HKCU:\Software\MojoWindowsDev'
+$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Mojo Windows Dev.lnk'
+$default = Join-Path $env:LOCALAPPDATA 'Programs\MojoWindowsDev'
+$installer = New-Object -ComObject WindowsInstaller.Installer
+function Get-MojoProduct {
+    $installer.RelatedProducts('{6BD47D54-27EC-475B-8C3F-37558DC967F9}')
+}
+if ((Test-Path $key) -or (Test-Path $shortcut) -or (Test-Path $default) -or (Get-MojoProduct)) {
+    throw 'Test requires a profile without Mojo Windows Dev installed.'
+}
+
+$root = Join-Path $PSScriptRoot "out\MSI test! $([char]0x416) $([guid]::NewGuid())"
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+$marker = Join-Path $root 'user-file.txt'
+function Invoke-MojoInstaller([string]$Action, [string]$File, [string]$Log) {
+    $argsMsi = "/$Action `"$File`" /qn /norestart /L*v `"$PSScriptRoot\out\$Log.log`""
+    if ($Action -eq 'i' -and !$installed) { $argsMsi += " INSTALLFOLDER=`"$root`"" }
+    $process = Start-Process msiexec.exe -ArgumentList $argsMsi -Wait -PassThru -WindowStyle Hidden
+    if ($process.ExitCode) { throw "$Log failed ($($process.ExitCode)). See windows/out/$Log.log" }
+    Write-Output "$Log passed"
+}
+
+$installed = $null
+try {
+    if ($PreviousMsi) {
+        $previous = (Resolve-Path -LiteralPath $PreviousMsi).Path
+        Invoke-MojoInstaller i $previous msi-previous
+        $installed = $previous
+        Set-Content -LiteralPath $marker -Value 'preserve'
+    }
+    Invoke-MojoInstaller i $package msi-install
+    $installed = $package
+    if (!$PreviousMsi) { Set-Content -LiteralPath $marker -Value 'preserve' }
+    if ((Get-Content -LiteralPath $marker) -ne 'preserve') { throw 'User file lost during upgrade' }
+    if ($ExpectedCompiler) {
+        $staged = Split-Path -Parent (Resolve-Path -LiteralPath $ExpectedCompiler).Path
+        foreach ($name in 'mojo.exe', 'std.mojoc') {
+            if ((Get-FileHash -LiteralPath "$root/out/native/$name").Hash -ne
+                (Get-FileHash -LiteralPath "$staged/$name").Hash) {
+                throw "Installed $name does not match the staged build"
+            }
+        }
+    }
+    if ($ExpectedZip) {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $ExpectedZip).Path)
+        try {
+            foreach ($entry in $zip.Entries) {
+                $stream = $entry.Open()
+                try {
+                    $actual = Get-FileHash -LiteralPath (Join-Path $root $entry.FullName)
+                    if ($actual.Hash -ne (Get-FileHash -InputStream $stream).Hash) {
+                        throw "Installed file mismatch: $($entry.FullName)"
+                    }
+                } finally { $stream.Dispose() }
+            }
+            Write-Output "Verified $($zip.Entries.Count) installed files against ZIP"
+        } finally { $zip.Dispose() }
+    }
+    $info = Get-ItemProperty $key
+    $registered = @(Get-MojoProduct)
+    Write-Output "Registered $registered in $($info.Location)"
+    if ($info.Location.TrimEnd('\') -ne $root -or $registered.Count -ne 1 -or
+        $installer.ProductInfo($registered[0], 'VersionString') -ne $info.Compiler -or
+        [Environment]::GetEnvironmentVariable('Path', 'User') -cne $userPath -or
+        [Environment]::GetEnvironmentVariable('Path', 'Machine') -cne $machinePath) {
+        throw 'Unexpected installation location or product registration'
+    }
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+    if ($link.WorkingDirectory.TrimEnd('\') -ne $root) { throw 'Wrong shortcut working directory' }
+    Push-Location $root
+    try {
+        & ./mojo.cmd --version
+        if ($LASTEXITCODE) { throw 'Compiler failed to start' }
+        $result = & ./mojo.cmd run hello.mojo
+        if ($LASTEXITCODE -or "$result" -cne 'Hello, Mojo!') { throw 'JIT failed' }
+        & ./mojo.cmd build hello.mojo -o out/native/hello.exe
+        if ($LASTEXITCODE) { throw 'Compilation failed' }
+        $result = & ./out/native/hello.exe
+        if ($LASTEXITCODE -or "$result" -cne 'Hello, Mojo!') { throw 'Executable failed' }
+        Remove-Item -LiteralPath ./out/native/hello.exe
+        Write-Output 'Installed JIT and executable passed'
+    } finally { Pop-Location }
+} finally {
+    if ($installed) { Invoke-MojoInstaller x $installed msi-uninstall }
+}
+if ((Test-Path $shortcut) -or (Test-Path $key) -or (Get-MojoProduct) -or
+    [Environment]::GetEnvironmentVariable('Path', 'User') -cne $userPath -or
+    [Environment]::GetEnvironmentVariable('Path', 'Machine') -cne $machinePath -or
+    (Get-Content -LiteralPath $marker) -ne 'preserve' -or
+    @(Get-ChildItem -LiteralPath $root -Force).Count -ne 1) {
+    throw 'Incomplete removal or user file lost'
+}
+Remove-Item -LiteralPath $marker
+[IO.Directory]::Delete($root)
+Write-Output 'Removal and user data preservation passed'

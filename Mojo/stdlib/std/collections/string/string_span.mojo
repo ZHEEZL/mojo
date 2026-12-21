@@ -41,7 +41,7 @@ from std.collections.string.iterators import (
 )
 from std.hash.hasher import Hasher
 from std.format._utils import _TotalWritableBytes, _FlushingWriteBuffer
-from std.math import align_down
+from std.math import align_down, iota
 from std.os import PathLike, abort
 from std.sys import simd_width_of
 from std.ffi import c_char, CStringSpan
@@ -2269,6 +2269,39 @@ struct StringSpan[origin: ImmOrigin](
         if not substr:
             return self.byte_length() + 1
 
+        if substr.byte_length() == 1:
+            var needle = substr.as_bytes()[0]
+            var data = self.as_bytes()
+            comptime width = simd_width_of[DType.uint8]()
+            comptime lanes = iota[.uint8, width]()
+            var ptr = data.unsafe_ptr()
+            var total = 0
+            var i = 0
+            if len(data) >= 5 * width:
+                # Count only the prefix preceding the first aligned load.
+                i = width - (Int(ptr) & (width - 1))
+                var first = ptr.unsafe_load[width=width](0).eq(needle)
+                total = (first & lanes.lt(UInt8(i))).reduce_bit_count()
+            while i <= len(data) - 4 * width:
+                comptime for j in range(4):
+                    var chunk = ptr.unsafe_load[width=width](i + j * width)
+                    total += chunk.eq(needle).reduce_bit_count()
+                i += 4 * width
+            while i <= len(data) - width:
+                var block = ptr.unsafe_load[width=width](i)
+                total += block.eq(needle).reduce_bit_count()
+                i += width
+            if i and i < len(data):
+                # The last full load overlaps previous blocks. Mask those lanes.
+                var end = len(data) - width
+                var last = ptr.unsafe_load[width=width](end).eq(needle)
+                var mask = last & lanes.ge(UInt8(i - end))
+                return total + mask.reduce_bit_count()
+            while i < len(data):
+                total += Int(data[i] == needle)
+                i += 1
+            return total
+
         var res = 0
         var offset = 0
 
@@ -2289,9 +2322,38 @@ struct StringSpan[origin: ImmOrigin](
         """
         if not self:
             return False
-        for char in self.codepoints():
-            if not char.is_ascii_digit():
+        # Every byte in a multibyte UTF-8 sequence lies outside the ASCII
+        # digit range, so no codepoint decoding is necessary.
+        var data = self.as_bytes()
+        # Unsigned subtraction maps bytes below '0' above 9 as well.
+        comptime zero = UInt8(ord("0"))
+        comptime width = simd_width_of[DType.uint8]()
+        var i = 0
+        var ptr = data.unsafe_ptr()
+        if len(data) >= 5 * width:
+            # Overlap the first block so the main loop reads aligned data.
+            if (ptr.unsafe_load[width=width](0) - zero).gt(9).reduce_or():
                 return False
+            i = width - (Int(ptr) & (width - 1))
+            while i <= len(data) - 4 * width:
+                var largest = ptr.unsafe_load[width=width](i) - zero
+                comptime for j in range(1, 4):
+                    var chunk = ptr.unsafe_load[width=width](i + j * width)
+                    largest = max(largest, chunk - zero)
+                if largest.gt(9).reduce_or():
+                    return False
+                i += 4 * width
+        while i <= len(data) - width:
+            if (ptr.unsafe_load[width=width](i) - zero).gt(9).reduce_or():
+                return False
+            i += width
+        if i and i < len(data):
+            var tail = ptr.unsafe_load[width=width](len(data) - width)
+            return not (tail - zero).gt(9).reduce_or()
+        while i < len(data):
+            if data[i] < zero or data[i] > UInt8(ord("9")):
+                return False
+            i += 1
         return True
 
     def isupper(self) -> Bool:

@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 set "stage=%~dp0out\native"
 if not exist "%stage%\std.mojoc" (
     echo Run windows\build.ps1 Stage first. 1>&2

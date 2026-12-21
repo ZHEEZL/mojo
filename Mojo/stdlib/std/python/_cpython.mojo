@@ -27,6 +27,7 @@ from std.os import abort, getenv, setenv
 from std.os.path import dirname
 from std.pathlib import Path
 from std.sys.arg import argv
+from std.sys import CompilationTarget
 from std.ffi import (
     external_call,
     _DLHandle,
@@ -726,7 +727,7 @@ struct PyModuleDef(Movable, Writable):
 
     comptime _free_fn_type = def(OpaquePointer[MutUntrackedOrigin]) thin abi(
         "C"
-    ) -> OpaquePointer[MutUntrackedOrigin]
+    ) -> None
     var free_fn: Self._free_fn_type
     """A function to call during deallocation of the module object,
     or `NULL` if not needed."""
@@ -1708,13 +1709,16 @@ struct CPython(Defaultable, Movable):
         var file_dir = dirname(argv()[0])
         if Path(file_dir).is_dir() or file_dir == "":
             var python_path = getenv("PYTHONPATH")
-            # A leading `:` will put the current dir at the top of sys.path.
+            comptime delimiter = ";" if CompilationTarget.is_windows() else ":"
+            # A leading separator adds the current directory to sys.path.
             # If we're doing `mojo run main.mojo` or `./main`, the returned
             # `dirname` will be an empty string.
             if file_dir == "" and not python_path:
-                file_dir = ":"
+                file_dir = delimiter
             if python_path:
-                _ = setenv("PYTHONPATH", String(t"{file_dir}:{python_path}"))
+                _ = setenv(
+                    "PYTHONPATH", String(t"{file_dir}{delimiter}{python_path}")
+                )
             else:
                 _ = setenv("PYTHONPATH", file_dir)
 

@@ -1,14 +1,17 @@
 [CmdletBinding()]
 param(
     [ValidateSet("Analyze", "Build", "Stage", "TestABI", "TestRuntime", "TestNative",
-                 "TestCompiler", "TestStdlib", "TestFile", "TestPaths", "TestLinks")]
+                 "TestCompiler", "TestStdlib", "TestExtended", "TestFile", "TestPaths", "TestLinks", "TestPython", "TestCUDA", "TestInt128")]
     [string]$Action = "Analyze",
     [string]$Bazel = "$PSScriptRoot/../.win-tools/bazel.exe",
     [string]$Zig = "$PSScriptRoot/../.win-tools/ziglang/zig.exe",
     [string[]]$Targets = @("//Mojo:mojo"),
     [ValidateRange(1, 1024)]
     [int]$Jobs = 4,
+    [switch]$Optimized,
     [switch]$WithAMDGPU,
+    [ValidatePattern('^sm_[0-9]+[a-z]?$')]
+    [string]$CudaArch = "sm_120",
     [switch]$KeepGoing,
     [switch]$ReuseServer
 )
@@ -18,6 +21,10 @@ if ($env:OS -ne "Windows_NT" -or $env:PROCESSOR_ARCHITECTURE -ne "AMD64") {
     throw "Run this script in native x64 Windows PowerShell."
 }
 
+$bundle = if ($Optimized) { "$PSScriptRoot/out/opt" } else { $PSScriptRoot }
+if ($Action -eq "TestCUDA") { $bundle = "$bundle/out/nvidia" }
+$launcher = "$bundle/mojo.cmd"
+$stage = "$bundle/out/native"
 Push-Location "$PSScriptRoot/.."
 $oldCache = $env:ZIG_GLOBAL_CACHE_DIR
 $oldVC = $env:BAZEL_VC
@@ -27,9 +34,38 @@ try {
         New-Item -ItemType Directory -Force windows/out | Out-Null
         $env:ZIG_GLOBAL_CACHE_DIR = "$PWD/.win-tools/cache"
     }
-    if ($Action -eq "TestLinks") {
-        $exe = "$PSScriptRoot/out/native/test_links.exe"
-        & ./windows/mojo.cmd build windows/test_links.mojo -o $exe
+    if ($Action -eq "TestPython") {
+        $saved = @{}
+        foreach ($key in "MOJO_PYTHON", "MOJO_PYTHON_LIBRARY", "PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "TEST_MYVAR") {
+            $saved[$key] = [Environment]::GetEnvironmentVariable($key)
+        }
+        try {
+            if (-not $env:MOJO_PYTHON) { $env:MOJO_PYTHON = (Get-Command python.exe).Source }
+            $env:MOJO_PYTHON_LIBRARY = $null
+            $env:PYTHONDONTWRITEBYTECODE = "1"
+            $env:PYTHONPATH = "$PWD\Mojo\stdlib\test\python"
+            $env:TEST_MYVAR = "MyValue"
+            foreach ($suite in "os/test_env", "python/test_python_cpython", "python/test_python_info",
+                     "python/test_python_interop", "python/test_python_error_handling",
+                     "python/test_python_object", "python/test_ownership") {
+                Write-Output "Running $suite"
+                & $launcher run "Mojo/stdlib/test/$suite.mojo"
+                if ($LASTEXITCODE) { throw "$suite failed with code $LASTEXITCODE" }
+            }
+            $exe = "$stage/python_interop.exe"
+            Write-Output "Building and running native Python interop tests"
+            & $launcher build Mojo/stdlib/test/python/test_python_interop.mojo -o $exe
+            if ($LASTEXITCODE) { throw "Python interop compilation failed" }
+            & $exe
+            if ($LASTEXITCODE) { throw "Native Python interop test failed" }
+        } finally {
+            foreach ($key in $saved.Keys) {
+                [Environment]::SetEnvironmentVariable($key, $saved[$key], "Process")
+            }
+        }
+    } elseif ($Action -eq "TestLinks") {
+        $exe = "$stage/test_links.exe"
+        & $launcher build windows/test_links.mojo -o $exe
         if ($LASTEXITCODE) { throw "Link test compilation failed" }
         $dir = New-Item -ItemType Directory -Path "$PSScriptRoot/out/links-$([guid]::NewGuid())"
         Push-Location $dir.FullName
@@ -59,34 +95,56 @@ try {
             [IO.Directory]::Delete("$($dir.FullName)/target")
             [IO.Directory]::Delete($dir.FullName)
         }
-    } elseif ($Action -in "TestFile", "TestPaths") {
-        $test = if ($Action -eq "TestFile") { "test_file" } else { "test_paths" }
+    } elseif ($Action -in "TestFile", "TestPaths", "TestInt128") {
+        $test = switch ($Action) {
+            "TestFile" { "test_file" }
+            "TestPaths" { "test_paths" }
+            "TestInt128" { "test_int128" }
+        }
         $source = "windows/$test.mojo"
-        $exe = "windows/out/native/$test.exe"
-        & ./windows/mojo.cmd run $source
+        $exe = "$stage/$test.exe"
+        & $launcher run $source
         if ($LASTEXITCODE) { throw "$test JIT test failed" }
-        & ./windows/mojo.cmd build $source -o $exe
+        & $launcher build $source -o $exe
         if ($LASTEXITCODE) { throw "$test compilation failed" }
         & $exe
         if ($LASTEXITCODE) { throw "$test native test failed" }
-    } elseif ($Action -eq "TestStdlib") {
+    } elseif ($Action -in "TestStdlib", "TestExtended") {
         $suites = @("sys/test_c_types", "time/test_time", "sys/test_dlhandle", "io/test_io_error")
+        if ($Action -eq "TestExtended") {
+            $suites = @(
+                "algorithm/test_map", "algorithm/test_tile", "algorithm/test_vectorize",
+                "base64/test_base64", "bit/test_bit", "bit/test_mask",
+                "collections/test_array", "collections/test_bitset", "collections/test_dict",
+                "collections/test_deque", "collections/test_counter", "collections/test_list",
+                "collections/string/test_string_span", "collections/string/test_string"
+            )
+        }
+        $failures = @()
         foreach ($suite in $suites) {
             Write-Output "Running $suite"
-            & ./windows/mojo.cmd run "Mojo/stdlib/test/$suite.mojo"
-            if ($LASTEXITCODE) { throw "$suite failed with code $LASTEXITCODE" }
+            if ($suite -eq "collections/test_bitset") {
+                & python windows/test_bitset.py $launcher
+            } else {
+                & $launcher run -I Mojo/stdlib/test "Mojo/stdlib/test/$suite.mojo"
+            }
+            if ($LASTEXITCODE) {
+                if (!$KeepGoing) { throw "$suite failed with code $LASTEXITCODE" }
+                $failures += $suite
+            }
         }
+        if ($failures.Count) { throw "Failed suites: $($failures -join ', ')" }
     } elseif ($Action -eq "TestCompiler") {
         $example = "Mojo/examples/hello.mojo"
-        $exe = "windows/out/native/hello.exe"
-        & ./windows/mojo.cmd build $example -o $exe
+        $exe = "$stage/hello.exe"
+        & $launcher build $example -o $exe
         if ($LASTEXITCODE) { throw "Mojo build failed" }
         $output = & $exe
         if ($LASTEXITCODE -or ($output -join "`n") -cne "Hello, Mojo!") {
             throw "Unexpected native output ($LASTEXITCODE): $output"
         }
         Write-Output "Passed native executable test."
-        $output = & ./windows/mojo.cmd run $example
+        $output = & $launcher run $example
         if ($LASTEXITCODE -or ($output -join "`n") -cne "Hello, Mojo!") {
             throw "Unexpected JIT output ($LASTEXITCODE): $output"
         }
@@ -124,14 +182,24 @@ try {
         if ($LASTEXITCODE) { throw "Native C probe failed" }
         Write-Output "Passed Clang MSVC IR checks and native Windows C execution."
     } else {
-        if ($Action -in "TestNative", "Stage") {
+        $staging = $Action -in "TestNative", "Stage", "TestCUDA"
+        if ($staging) {
             $Targets = @("//AsyncRT:RuntimeGlobals", "//Mojo:CompilerRT", "//MLRT:Driver/Compilation")
             if ($Action -eq "Stage") { $Targets += "//Mojo:mojo" }
+            if ($Action -eq "TestCUDA") {
+                $Targets += @("//Mojo/tools/mojo:mojo-nvidia", "//Mojo/stdlib/std:std")
+            }
         }
         $flags = @("--lockfile_mode=off", "--enable_bzlmod", "--@llvm-project//lldb:enable_python=false", "--incompatible_enable_proto_toolchain_resolution=false")
         # Keep extracted dependencies in the output tree. Junctions into
         # TEMP can silently lose source files during Windows disk cleanup.
         $flags += "--repo_contents_cache="
+        $revision = git describe --always --abbrev=12 --dirty --exclude '*'
+        if ($LASTEXITCODE -or $revision -notmatch '^[0-9a-f]{12,40}(-dirty)?$') {
+            throw 'Cannot determine Git revision for the Windows compiler'
+        }
+        $flags += "--//:modular_version_sha=$revision"
+        if ($Optimized) { $flags += "--compilation_mode=opt" }
         $flags += "--@llvm-project//llvm:link_llvm_dylib=false"
         if (-not $WithAMDGPU) {
             $flags += "--repo_env=MOJO_WINDOWS_OPTIONAL_AMDGPU=1"
@@ -171,23 +239,56 @@ try {
         # Concurrent MLIR compilations can exhaust the Windows commit limit.
         & $Bazel $startup "--output_user_root=$outputRoot" --ignore_all_rc_files build "--jobs=$Jobs" @Targets @flags
         if ($LASTEXITCODE) { throw "Bazel $Action failed. See the first error above." }
-        if ($Action -in "TestNative", "Stage") {
-            $stage = "windows/out/native"
+        if ($staging) {
             New-Item -ItemType Directory -Force $stage | Out-Null
             Copy-Item bazel-bin/bazel/internal/LLVMSupport.dll $stage -Force
             Copy-Item bazel-bin/Support/Globals.dll $stage -Force
             Copy-Item bazel-bin/Mojo/CompilerRT.dll $stage -Force
+            Copy-Item bazel-bin/Mojo/CompilerRT.if.lib $stage -Force
             Copy-Item bazel-bin/MLRT/Driver/Compilation.dll $stage -Force
             # The generated import library uses the Bazel target name.
             Copy-Item bazel-bin/AsyncRT/AsyncRTRuntimeGlobals.dll "$stage/RuntimeGlobals.dll" -Force
-            if ($Action -eq "Stage") {
-                Copy-Item bazel-bin/Mojo/CompilerRT.if.lib $stage -Force
+            if ($Action -eq "TestCUDA") {
+                $dir = $bundle
+                Copy-Item windows/mojo.cmd $dir -Force
+                Copy-Item bazel-bin/Mojo/tools/mojo/mojo-nvidia.exe "$stage/mojo.exe" -Force
+                Copy-Item bazel-bin/Mojo/stdlib/std/std.mojoc $stage -Force
+                $prefix = "test_$([guid]::NewGuid().ToString('N'))"
+                $fixture = "Mojo/test/max_license/nvptx-plugin/emit_asm_gpu_kernel.mojo"
+                & $launcher build --emit asm -I max/mojo --target-accelerator "nvidia:$CudaArch" -o "$dir/$prefix.s" $fixture
+                if ($LASTEXITCODE) { throw "Mojo PTX emission failed" }
+                $ptx = @(Get-ChildItem -LiteralPath $dir -Filter "${prefix}_*.ptx")
+                if ($ptx.Count -ne 1) { throw "Expected one PTX kernel" }
+                & python windows/test_cuda.py $ptx[0].FullName
+                if ($LASTEXITCODE) { throw "CUDA driver test failed" }
+                $kernel = $ptx[0].BaseName.Substring($prefix.Length + 1)
+                $exe = "$stage/test_cuda.exe"
+                & $launcher build windows/test_cuda.mojo -o $exe
+                if ($LASTEXITCODE) { throw "Native Mojo CUDA host compilation failed" }
+                & $exe $ptx[0].FullName $kernel
+                if ($LASTEXITCODE) { throw "Native Mojo CUDA host run failed" }
+            } elseif ($Action -eq "Stage") {
                 Copy-Item bazel-bin/Mojo/tools/mojo/mojo.exe $stage -Force
                 Copy-Item bazel-bin/Mojo/stdlib/std/std.mojoc $stage -Force
-                & ./windows/mojo.cmd --version
-                if ($LASTEXITCODE) { throw "Staged compiler failed to start" }
+                if ($Optimized) {
+                    Copy-Item windows/mojo.cmd $launcher -Force
+                }
+                $version = & $launcher --version
+                if ($LASTEXITCODE -or "$version" -notlike "Mojo * ($revision)") {
+                    throw "Unexpected compiler version for $revision ($version)"
+                }
+                # TestNative may refresh DLLs independently of the compiler.
+                # Record the exact set staged together for subsequent packaging.
+                $files = @{}
+                foreach ($name in "mojo.exe", "std.mojoc", "CompilerRT.dll", "CompilerRT.if.lib",
+                         "LLVMSupport.dll", "Globals.dll", "RuntimeGlobals.dll", "Compilation.dll") {
+                    $files[$name] = (Get-FileHash -LiteralPath "$stage/$name").Hash
+                }
+                @{ revision = $revision; optimized = [bool]$Optimized; files = $files } |
+                    ConvertTo-Json | Set-Content -LiteralPath "$bundle/out/stage.json" -Encoding ascii
+                Write-Output $version
             } else {
-                & python windows/test_native.py
+                & python windows/test_native.py $stage
                 if ($LASTEXITCODE) { throw "Native DLL load test failed" }
             }
         }

@@ -16,7 +16,55 @@
 
 #include <cmath>
 
-#if defined(__x86_64__)
+#if defined(_WIN32) && defined(_M_X64)
+#include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/APInt.h"
+#include <array>
+#include <bit>
+#include <emmintrin.h>
+
+// LLVM passes each i128 by address and returns the two limbs in XMM0
+// on Win64. APInt performs the division without native i128 arithmetic.
+namespace {
+using Limbs = std::array<uint64_t, 2>;
+
+__m128i signedDivision(const Limbs *lhs, const Limbs *rhs, bool remainder) {
+  llvm::APInt a(128, *lhs);
+  llvm::APInt b(128, *rhs);
+  auto result = remainder ? a.srem(b) : a.sdiv(b);
+  auto *words = result.getRawData();
+  return std::bit_cast<__m128i>(Limbs{words[0], words[1]});
+}
+} // namespace
+
+COMPILERRT_EXPORT COMPILERRT_VISIBILITY_EXPORT __m128i
+// NOLINTNEXTLINE(bugprone-reserved-identifier)
+__divti3(const Limbs *lhs, const Limbs *rhs) {
+  return signedDivision(lhs, rhs, false);
+}
+
+COMPILERRT_EXPORT COMPILERRT_VISIBILITY_EXPORT __m128i
+// NOLINTNEXTLINE(bugprone-reserved-identifier)
+__modti3(const Limbs *lhs, const Limbs *rhs) {
+  return signedDivision(lhs, rhs, true);
+}
+
+// LLVM's x64 half ABI returns the binary16 bits in the low word of XMM0.
+// MSVC has no scalar half return type. Use float as the register carrier
+// and convert directly from double to avoid double rounding.
+COMPILERRT_EXPORT COMPILERRT_VISIBILITY_EXPORT float
+// NOLINTNEXTLINE(bugprone-reserved-identifier)
+__truncdfhf2(double d) {
+  llvm::APFloat value(d);
+  bool losesInfo;
+  value.convert(llvm::APFloat::IEEEhalf(), llvm::APFloat::rmNearestTiesToEven,
+                &losesInfo);
+  auto bits = static_cast<uint32_t>(value.bitcastToAPInt().getZExtValue());
+  return std::bit_cast<float>(bits);
+}
+#endif
+
+#if defined(__x86_64__) || defined(_M_X64)
 // On x86 bfloat16 is passed in SSE registers. Since both float and __bf16
 // are passed in the same register we can use the wider type and careful casting
 // to conform to x86_64 psABI. This only works with the assumption that we're

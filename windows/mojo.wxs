@@ -1,0 +1,65 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Mojo Windows Dev (x64)" Manufacturer="Mojo Windows community"
+           Version="$(Version)" Scope="perUser" InstallerVersion="500"
+           UpgradeCode="6bd47d54-27ec-475b-8c3f-37558dc967f9">
+    <MajorUpgrade DowngradeErrorMessage="A newer Mojo Windows Dev build is installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="low" />
+    <Launch Condition="VersionNT64" Message="Mojo requires x64 Windows." />
+    <Property Id="INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="ExistingLocation" Root="HKCU" Key="Software\MojoWindowsDev"
+                      Name="Location" Type="raw" />
+    </Property>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="MojoWindowsDev">
+          <Component Id="Launcher" Guid="4110b69a-f40a-42bd-bd4c-a8609c77a7e2">
+            <File Source="mojo.cmd" />
+            <File Source="hello.mojo" />
+            <File Source="README.md" />
+            <File Source="LICENSE" />
+            <Shortcut Id="Console" Name="Mojo Windows Dev" Directory="ProgramMenuFolder"
+                      Target="[SystemFolder]cmd.exe" Arguments="/D /K .\mojo.cmd --version"
+                      WorkingDirectory="INSTALLFOLDER" />
+            <RegistryValue Root="HKCU" Key="Software\MojoWindowsDev" Name="Location"
+                           Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+            <RemoveFolder Id="RemoveRoot" On="uninstall" />
+          </Component>
+          <Directory Id="LicensesDir" Name="Licenses">
+            <Component Id="Notices" Guid="c27348f5-bc0f-48b6-a733-4e30247973b8">
+              <File Source="Licenses\APACHE_LICENSE" />
+              <File Source="Licenses\MAX_LICENSE" />
+              <File Source="Licenses\Third-Party-Notices" />
+              <RegistryValue Root="HKCU" Key="Software\MojoWindowsDev" Name="Notices"
+                             Type="integer" Value="1" KeyPath="yes" />
+              <RemoveFolder Id="RemoveLicenses" On="uninstall" />
+            </Component>
+          </Directory>
+          <Directory Id="OutDir" Name="out">
+            <Directory Id="NativeDir" Name="native">
+              <Component Id="Compiler" Guid="f245d3e0-14c5-4d1b-9f57-461a76f8f240">
+                <File Source="out\native\mojo.exe" />
+                <File Source="out\native\std.mojoc" />
+                <File Source="out\native\CompilerRT.dll" />
+                <File Source="out\native\CompilerRT.if.lib" />
+                <File Source="out\native\LLVMSupport.dll" />
+                <File Source="out\native\Globals.dll" />
+                <File Source="out\native\RuntimeGlobals.dll" />
+                <File Source="out\native\Compilation.dll" />
+                <RegistryValue Root="HKCU" Key="Software\MojoWindowsDev" Name="Compiler"
+                               Type="string" Value="$(Version)" KeyPath="yes" />
+                <RemoveFolder Id="RemoveNative" On="uninstall" />
+                <RemoveFolder Id="RemoveOut" Directory="OutDir" On="uninstall" />
+              </Component>
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Mojo" Title="Mojo Windows Dev">
+      <ComponentRef Id="Launcher" />
+      <ComponentRef Id="Notices" />
+      <ComponentRef Id="Compiler" />
+    </Feature>
+  </Package>
+</Wix>

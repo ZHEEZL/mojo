@@ -2,6 +2,7 @@
 
 import ctypes
 import os
+import struct
 import sys
 import tempfile
 import venv
@@ -37,8 +38,22 @@ def check_python(compiler: ctypes.CDLL) -> None:
             raise RuntimeError(f"Incorrect CPython DLL path: {path.value}")
 
 
+def check_half(compiler: ctypes.CDLL) -> None:
+    convert = compiler.__truncdfhf2
+    convert.argtypes = [ctypes.c_double]
+    convert.restype = ctypes.c_float
+    # One value just above a tie would round down via an intermediate float.
+    for value in (0.0, -0.0, 2**-24, 1 + 2**-11, 1 + 2**-11 + 2**-40,
+                  -0.12345679, 65504.0, float("inf"), float("-inf")):
+        bits = struct.pack("<f", convert(value))[:2]
+        if bits != struct.pack("<e", value):
+            raise RuntimeError(f"Incorrect binary16 conversion for {value}")
+
+
 def main() -> None:
     stage = Path(__file__).resolve().parent / "out" / "native"
+    if len(sys.argv) > 1:
+        stage = Path(sys.argv[1]).resolve()
     # Restrict dependency lookup to the staged DLLs and Windows system DLLs.
     flags = 0x100 | 0x800  # LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | SYSTEM32
     runtime = ctypes.CDLL(str(stage / "RuntimeGlobals.dll"), winmode=flags)
@@ -70,8 +85,9 @@ def main() -> None:
         ctypes.memset(ptr, 17, 513)
     finally:
         release(ptr)
+    check_half(compiler)
     check_python(compiler)
-    print("Passed MSVC DLL loading, global state, allocation and CPython checks.")
+    print("Passed MSVC DLL, global state, allocation, binary16 and CPython checks.")
 
 
 if __name__ == "__main__":
