@@ -2257,8 +2257,8 @@ struct StringSpan[origin: ImmOrigin](
         """Returns the number of non-overlapping occurrences of substring
         `substr` in the string.
 
-        If sub is empty, returns the number of empty strings between characters
-        which is the length of the string plus one.
+        If `substr` is empty, returns the number of empty strings between
+        codepoints, which is the number of codepoints in the string plus one.
 
         Args:
             substr: The substring to count.
@@ -2267,7 +2267,7 @@ struct StringSpan[origin: ImmOrigin](
             The number of occurrences of `substr`.
         """
         if not substr:
-            return self.byte_length() + 1
+            return self.count_codepoints() + 1
 
         if substr.byte_length() == 1:
             var needle = substr.as_bytes()[0]
@@ -2384,34 +2384,9 @@ struct StringSpan[origin: ImmOrigin](
         var data = self.as_bytes()
         # Unsigned subtraction maps bytes below '0' above 9 as well.
         comptime zero = UInt8(ord("0"))
-        comptime width = simd_width_of[DType.uint8]()
-        var i = 0
-        var ptr = data.unsafe_ptr()
-        if len(data) >= 5 * width:
-            # Overlap the first block so the main loop reads aligned data.
-            if (ptr.unsafe_load[width=width](0) - zero).gt(9).reduce_or():
-                return False
-            i = width - (Int(ptr) & (width - 1))
-            while i <= len(data) - 4 * width:
-                var c0 = ptr.unsafe_load[width=width](i) - zero
-                var c1 = ptr.unsafe_load[width=width](i + width) - zero
-                var c2 = ptr.unsafe_load[width=width](i + 2 * width) - zero
-                var c3 = ptr.unsafe_load[width=width](i + 3 * width) - zero
-                if max(max(c0, c1), max(c2, c3)).gt(9).reduce_or():
-                    return False
-                i += 4 * width
-        while i <= len(data) - width:
-            if (ptr.unsafe_load[width=width](i) - zero).gt(9).reduce_or():
-                return False
-            i += width
-        if i and i < len(data):
-            var tail = ptr.unsafe_load[width=width](len(data) - width)
-            return not (tail - zero).gt(9).reduce_or()
-        while i < len(data):
-            if data[i] < zero or data[i] > UInt8(ord("9")):
-                return False
-            i += 1
-        return True
+        if (data.unsafe_ptr()[] - zero) > 9:
+            return False
+        return _is_ascii_digit_simd(data)
 
     def isupper(self) -> Bool:
         """Returns True if all cased characters in the string are uppercase and
@@ -3152,3 +3127,38 @@ def _split[
             )
         )
         lhs = rhs
+
+
+@inline(.never)
+def _is_ascii_digit_simd(data: ImmSpan[Byte, _]) -> Bool:
+    """SIMD body for `StringSpan.is_ascii_digit`, outlined so byte-0 rejection
+    avoids the caller's AVX/callee-save prologue and `vzeroupper`."""
+    comptime zero = UInt8(ord("0"))
+    comptime width = simd_width_of[DType.uint8]()
+    var i = 0
+    var ptr = data.unsafe_ptr()
+    if len(data) >= 5 * width:
+        # Overlap the first block so the main loop reads aligned data.
+        if (ptr.unsafe_load[width=width](0) - zero).gt(9).reduce_or():
+            return False
+        i = width - (Int(ptr) & (width - 1))
+        while i <= len(data) - 4 * width:
+            var c0 = ptr.unsafe_load[width=width](i) - zero
+            var c1 = ptr.unsafe_load[width=width](i + width) - zero
+            var c2 = ptr.unsafe_load[width=width](i + 2 * width) - zero
+            var c3 = ptr.unsafe_load[width=width](i + 3 * width) - zero
+            if max(max(c0, c1), max(c2, c3)).gt(9).reduce_or():
+                return False
+            i += 4 * width
+    while i <= len(data) - width:
+        if (ptr.unsafe_load[width=width](i) - zero).gt(9).reduce_or():
+            return False
+        i += width
+    if i and i < len(data):
+        var tail = ptr.unsafe_load[width=width](len(data) - width)
+        return not (tail - zero).gt(9).reduce_or()
+    while i < len(data):
+        if data[i] < zero or data[i] > UInt8(ord("9")):
+            return False
+        i += 1
+    return True

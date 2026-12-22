@@ -3518,7 +3518,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
         Constraints:
             `size_out` must not exceed width of the vector.
-            The element type of the vector must be integer or FP.
+            The element type of the vector must be integer, boolean, or FP.
 
         Returns:
             The maximum element of the vector.
@@ -3536,7 +3536,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
             return self.reduce[size_out](max_fn)
 
-        comptime if Self.dtype.is_unsigned():
+        comptime if Self.dtype.is_unsigned() or Self.dtype == DType.bool:
             return llvm_intrinsic[
                 "llvm.vector.reduce.umax",
                 Scalar[Self.dtype],
@@ -3564,7 +3564,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
         Constraints:
             `size_out` must not exceed width of the vector.
-            The element type of the vector must be integer or FP.
+            The element type of the vector must be integer, boolean, or FP.
 
         Returns:
             The minimum element of the vector.
@@ -3582,7 +3582,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
             return self.reduce[size_out](min_fn)
 
-        comptime if Self.dtype.is_unsigned():
+        comptime if Self.dtype.is_unsigned() or Self.dtype == DType.bool:
             return llvm_intrinsic[
                 "llvm.vector.reduce.umin",
                 Scalar[Self.dtype],

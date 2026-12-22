@@ -15,9 +15,10 @@
 These are Mojo built-ins, so you don't need to import them.
 """
 
-from std.math import ceil
+from std.math import ceil, iota
 
-from std.sys import bit_width_of, size_of
+from std.sys import CompilationTarget, bit_width_of, size_of
+from std.sys.intrinsics import masked_load, masked_store
 from std.bit import count_leading_zeros
 from std.collections import Span
 from std.memory.alloc import alloc, dealloc, Layout
@@ -294,25 +295,331 @@ def _radix_insertion_sort[dtype: DType, is_signed: Bool](
 
 
 @inline(.always)
+def _bitonic_merge8_u64(v_in: SIMD[DType.uint64, 8]) -> SIMD[DType.uint64, 8]:
+    comptime m4 = SIMD[DType.bool, 8](
+        True, True, True, True, False, False, False, False
+    )
+    comptime m2 = SIMD[DType.bool, 8](
+        True, True, False, False, True, True, False, False
+    )
+    comptime m1 = SIMD[DType.bool, 8](
+        True, False, True, False, True, False, True, False
+    )
+    var v = v_in
+    var p = v.shuffle[4, 5, 6, 7, 0, 1, 2, 3]()
+    v = m4.select(min(v, p), max(v, p))
+    p = v.shuffle[2, 3, 0, 1, 6, 7, 4, 5]()
+    v = m2.select(min(v, p), max(v, p))
+    p = v.shuffle[1, 0, 3, 2, 5, 4, 7, 6]()
+    v = m1.select(min(v, p), max(v, p))
+    return v
+
+
+@inline(.always)
+def _bitonic_sort8_u64(v_in: SIMD[DType.uint64, 8]) -> SIMD[DType.uint64, 8]:
+    comptime m4 = SIMD[DType.bool, 8](
+        True, True, True, True, False, False, False, False
+    )
+    comptime m2 = SIMD[DType.bool, 8](
+        True, True, False, False, True, True, False, False
+    )
+    comptime m1 = SIMD[DType.bool, 8](
+        True, False, True, False, True, False, True, False
+    )
+    var v = v_in
+    var p = v.shuffle[1, 0, 3, 2, 5, 4, 7, 6]()
+    v = m1.select(min(v, p), max(v, p))
+    p = v.shuffle[3, 2, 1, 0, 7, 6, 5, 4]()
+    v = m2.select(min(v, p), max(v, p))
+    p = v.shuffle[1, 0, 3, 2, 5, 4, 7, 6]()
+    v = m1.select(min(v, p), max(v, p))
+    p = v.shuffle[7, 6, 5, 4, 3, 2, 1, 0]()
+    v = m4.select(min(v, p), max(v, p))
+    p = v.shuffle[2, 3, 0, 1, 6, 7, 4, 5]()
+    v = m2.select(min(v, p), max(v, p))
+    p = v.shuffle[1, 0, 3, 2, 5, 4, 7, 6]()
+    v = m1.select(min(v, p), max(v, p))
+    return v
+
+
+@inline(.always)
+def _bitonic_merge16_u64(
+    a: SIMD[DType.uint64, 8], b: SIMD[DType.uint64, 8]
+) -> Tuple[SIMD[DType.uint64, 8], SIMD[DType.uint64, 8]]:
+    return (_bitonic_merge8_u64(min(a, b)), _bitonic_merge8_u64(max(a, b)))
+
+
+@inline(.always)
+def _bitonic_sort16_u64(
+    a_in: SIMD[DType.uint64, 8], b_in: SIMD[DType.uint64, 8]
+) -> Tuple[SIMD[DType.uint64, 8], SIMD[DType.uint64, 8]]:
+    var a = _bitonic_sort8_u64(a_in)
+    var b = _bitonic_sort8_u64(b_in)
+    return _bitonic_merge16_u64(a, b.reversed())
+
+
+@inline(.always)
+def _bitonic_sort32_u64(
+    a0: SIMD[DType.uint64, 8],
+    a1: SIMD[DType.uint64, 8],
+    b0: SIMD[DType.uint64, 8],
+    b1: SIMD[DType.uint64, 8],
+) -> Tuple[
+    SIMD[DType.uint64, 8],
+    SIMD[DType.uint64, 8],
+    SIMD[DType.uint64, 8],
+    SIMD[DType.uint64, 8],
+]:
+    var sa = _bitonic_sort16_u64(a0, a1)
+    var sb = _bitonic_sort16_u64(b0, b1)
+    var br0 = sb[1].reversed()
+    var br1 = sb[0].reversed()
+    var rlo = _bitonic_merge16_u64(min(sa[0], br0), min(sa[1], br1))
+    var rhi = _bitonic_merge16_u64(max(sa[0], br0), max(sa[1], br1))
+    return (rlo[0], rlo[1], rhi[0], rhi[1])
+
+
+def _bitonic_sort_u64_17_32[is_signed: Bool](
+    ptr: MutPointer[UInt64, MutUntrackedOrigin], n: Int
+):
+    comptime lanes = iota[DType.uint8, 8]()
+    comptime sign_val = (UInt64(1) << 63) if is_signed else UInt64(0)
+    comptime sign_vec = SIMD[DType.uint64, 8](sign_val)
+    comptime pad_val = UInt64(0x7FFFFFFFFFFFFFFF) if is_signed else UInt64.max
+    comptime pad_vec = SIMD[DType.uint64, 8](pad_val)
+    comptime max_vec = SIMD[DType.uint64, 8](UInt64.max)
+
+    var a0 = ptr.unsafe_load[width=8](0)
+    var a1 = ptr.unsafe_load[width=8](8)
+    comptime if is_signed:
+        a0 ^= sign_vec
+        a1 ^= sign_vec
+    if n <= 24:
+        var m2 = lanes.lt(UInt8(n - 16))
+        var b0 = masked_load[8](ptr.as_imm().unsafe_offset(16), m2, pad_vec)
+        comptime if is_signed:
+            b0 ^= sign_vec
+        var r = _bitonic_sort32_u64(a0, a1, b0, max_vec)
+        var o0 = r[0]
+        var o1 = r[1]
+        var o2 = r[2]
+        comptime if is_signed:
+            o0 ^= sign_vec
+            o1 ^= sign_vec
+            o2 ^= sign_vec
+        ptr.unsafe_store(0, o0)
+        ptr.unsafe_store(8, o1)
+        masked_store(o2, ptr.unsafe_offset(16), m2)
+    else:
+        var m_hi = lanes.lt(UInt8(n - 24))
+        var b0 = ptr.unsafe_load[width=8](16)
+        var b1 = masked_load[8](ptr.as_imm().unsafe_offset(24), m_hi, pad_vec)
+        comptime if is_signed:
+            b0 ^= sign_vec
+            b1 ^= sign_vec
+        var r = _bitonic_sort32_u64(a0, a1, b0, b1)
+        var o0 = r[0]
+        var o1 = r[1]
+        var o2 = r[2]
+        var o3 = r[3]
+        comptime if is_signed:
+            o0 ^= sign_vec
+            o1 ^= sign_vec
+            o2 ^= sign_vec
+            o3 ^= sign_vec
+        ptr.unsafe_store(0, o0)
+        ptr.unsafe_store(8, o1)
+        ptr.unsafe_store(16, o2)
+        masked_store(o3, ptr.unsafe_offset(24), m_hi)
+
+
+@inline(.always)
+def _bitonic_sort_u64_le32[is_signed: Bool](
+    ptr: MutPointer[UInt64, MutUntrackedOrigin], n: Int
+):
+    comptime lanes = iota[DType.uint8, 8]()
+    comptime sign_val = (UInt64(1) << 63) if is_signed else UInt64(0)
+    comptime sign_vec = SIMD[DType.uint64, 8](sign_val)
+    comptime pad_val = UInt64(0x7FFFFFFFFFFFFFFF) if is_signed else UInt64.max
+    comptime pad_vec = SIMD[DType.uint64, 8](pad_val)
+
+    if n <= 8:
+        var m = lanes.lt(UInt8(n))
+        var v = masked_load[8](ptr.as_imm(), m, pad_vec)
+        comptime if is_signed:
+            v ^= sign_vec
+        v = _bitonic_sort8_u64(v)
+        comptime if is_signed:
+            v ^= sign_vec
+        masked_store(v, ptr, m)
+    elif n <= 16:
+        var m = lanes.lt(UInt8(n - 8))
+        var a = ptr.unsafe_load[width=8](0)
+        var b = masked_load[8](ptr.as_imm().unsafe_offset(8), m, pad_vec)
+        comptime if is_signed:
+            a ^= sign_vec
+            b ^= sign_vec
+        var r = _bitonic_sort16_u64(a, b)
+        var o0 = r[0]
+        var o1 = r[1]
+        comptime if is_signed:
+            o0 ^= sign_vec
+            o1 ^= sign_vec
+        ptr.unsafe_store(0, o0)
+        masked_store(o1, ptr.unsafe_offset(8), m)
+    else:
+        _bitonic_sort_u64_17_32[is_signed](ptr, n)
+
+
+@inline(.always)
+def _msd_l3_4bit_local[is_signed: Bool, l_orig: MutOrigin](
+    ptr: MutPointer[UInt64, MutUntrackedOrigin],
+    scratch_fallback: MutPointer[UInt64, MutUntrackedOrigin],
+    n: Int,
+    eff_shift: Int,
+    local_buf: MutPointer[UInt64, l_orig],
+):
+    """4-bit (16-bucket) L1d-resident MSD pass for 32 < n <= 512."""
+    var counts = Array[UInt32, 16](fill=0)
+    var offsets = Array[UInt32, 16](uninitialized=True)
+    var cp = counts.unsafe_ptr()
+    var op = offsets.unsafe_ptr()
+    var sh = UInt64(eff_shift)
+    for i in range(n):
+        var k = Int(
+            (_radix_key[DType.uint64, is_signed](ptr.unsafe_offset(i)[]) >> sh)
+            & 0xF
+        )
+        cp.unsafe_offset(k).unsafe_store(cp.unsafe_offset(k)[] + 1)
+    var s: UInt32 = 0
+    for k in range(16):
+        op.unsafe_offset(k).unsafe_store(s)
+        s += cp.unsafe_offset(k)[]
+    for i in range(n):
+        var v = ptr.unsafe_offset(i)[]
+        var k = Int((_radix_key[DType.uint64, is_signed](v) >> sh) & 0xF)
+        var pos = Int(op.unsafe_offset(k)[])
+        op.unsafe_offset(k).unsafe_store(UInt32(pos + 1))
+        local_buf.unsafe_offset(pos).unsafe_store(v)
+    var ci = 0
+    while ci + 8 <= n:
+        ptr.unsafe_store(ci, local_buf.unsafe_load[width=8](ci))
+        ci += 8
+    while ci < n:
+        ptr.unsafe_offset(ci).unsafe_store(local_buf.unsafe_offset(ci)[])
+        ci += 1
+    var off = 0
+    for k in range(16):
+        var ksz = Int(cp.unsafe_offset(k)[])
+        if ksz == 2:
+            var p = ptr.unsafe_offset(off)
+            var a = p.unsafe_offset(0)[]
+            var c = p.unsafe_offset(1)[]
+            if _radix_key[DType.uint64, is_signed](c) < _radix_key[
+                DType.uint64, is_signed
+            ](a):
+                p.unsafe_offset(0).unsafe_store(c)
+                p.unsafe_offset(1).unsafe_store(a)
+        elif ksz > 2:
+            if ksz <= 32:
+                _bitonic_sort_u64_le32[is_signed](ptr.unsafe_offset(off), ksz)
+            else:
+                _msd_radix_rec[DType.uint64, is_signed](
+                    ptr.unsafe_offset(off),
+                    scratch_fallback.unsafe_offset(off),
+                    ksz,
+                    (eff_shift - 1) & ~7,
+                    True,
+                    allow_4bit=False,
+                )
+        off += ksz
+
+
+@inline(.always)
+def _radix_small_sort[dtype: DType, is_signed: Bool](
+    ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin], n: Int
+):
+    comptime if (
+        dtype == DType.uint64 and CompilationTarget._has_feature["avx512f"]()
+    ):
+        if n <= 6:
+            _radix_insertion_sort[dtype, is_signed](ptr, n)
+        else:
+            _bitonic_sort_u64_le32[is_signed](ptr.unsafe_bitcast[UInt64](), n)
+    else:
+        _radix_insertion_sort[dtype, is_signed](ptr, n)
+
+
+@inline(.always)
 def _radix_try_sorted_or_rev[dtype: DType, is_signed: Bool](
     ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin], n: Int
 ) -> Bool:
     if n < 2:
         return True
-    var i = 1
-    var prev_k = _radix_key[dtype, is_signed](ptr.unsafe_offset(0)[])
-    while i < n:
-        var k = _radix_key[dtype, is_signed](ptr.unsafe_offset(i)[])
-        if k < prev_k:
-            break
-        prev_k = k
-        i += 1
-    if i == n:
-        return True
-    var first_k = _radix_key[dtype, is_signed](ptr.unsafe_offset(0)[])
-    if i == 1 or prev_k == first_k:
+    comptime bit_w = bit_width_of[dtype]()
+    comptime w = 64 // (bit_w // 8)
+    comptime sign_val = Scalar[dtype](
+        UInt64(1) << UInt64(bit_w - 1)
+    ) if is_signed else Scalar[dtype](0)
+    comptime sign_vec = SIMD[dtype, w](sign_val)
+    var k0 = _radix_key[dtype, is_signed](ptr.unsafe_offset(0)[])
+    var k1 = _radix_key[dtype, is_signed](ptr.unsafe_offset(1)[])
+    var check_rev = False
+    if k1 < k0:
+        check_rev = True
+    else:
+        var i = 1
+        var prev_k = k1
+        if n >= 3:
+            var k2 = _radix_key[dtype, is_signed](ptr.unsafe_offset(2)[])
+            if k2 < k1:
+                if k1 != k0:
+                    return False
+                check_rev = True
+            else:
+                i = 2
+                prev_k = k2
+        if not check_rev:
+            while i + w + 1 <= n:
+                var v0 = ptr.unsafe_load[width=w](i)
+                var v1 = ptr.unsafe_load[width=w](i + 1)
+                comptime if is_signed:
+                    v0 ^= sign_vec
+                    v1 ^= sign_vec
+                if v0.gt(v1).reduce_or():
+                    break
+                i += w
+            prev_k = _radix_key[dtype, is_signed](ptr.unsafe_offset(i)[])
+            i += 1
+            while i < n:
+                var k = _radix_key[dtype, is_signed](ptr.unsafe_offset(i)[])
+                if k < prev_k:
+                    break
+                prev_k = k
+                i += 1
+            if i == n:
+                return True
+            if prev_k != k0:
+                return False
+            check_rev = True
+    if check_rev:
         var j = 1
-        var p = first_k
+        if n >= 3:
+            var k2 = _radix_key[dtype, is_signed](ptr.unsafe_offset(2)[])
+            if k2 > k1:
+                return False
+            j = 2
+        while j + w + 1 <= n:
+            var v0 = ptr.unsafe_load[width=w](j)
+            var v1 = ptr.unsafe_load[width=w](j + 1)
+            comptime if is_signed:
+                v0 ^= sign_vec
+                v1 ^= sign_vec
+            if v0.lt(v1).reduce_or():
+                break
+            j += w
+        var p = _radix_key[dtype, is_signed](ptr.unsafe_offset(j)[])
+        j += 1
         while j < n:
             var k = _radix_key[dtype, is_signed](ptr.unsafe_offset(j)[])
             if k > p:
@@ -321,7 +628,15 @@ def _radix_try_sorted_or_rev[dtype: DType, is_signed: Bool](
             j += 1
         if j == n:
             var l = 0
-            var r = n - 1
+            var r = n
+            while r - l >= 2 * w:
+                var left_v = ptr.unsafe_load[width=w](l)
+                var right_v = ptr.unsafe_load[width=w](r - w)
+                ptr.unsafe_store(l, right_v.reversed())
+                ptr.unsafe_store(r - w, left_v.reversed())
+                l += w
+                r -= w
+            r -= 1
             while l < r:
                 var t = ptr.unsafe_offset(l)[]
                 ptr.unsafe_offset(l).unsafe_store(ptr.unsafe_offset(r)[])
@@ -358,6 +673,7 @@ def _msd_radix_rec[dtype: DType, is_signed: Bool](
     n: Int,
     shift: Int,
     dest_is_src: Bool,
+    allow_4bit: Bool = True,
 ):
     """Out-of-place 8-bit MSD radix sort.
 
@@ -366,15 +682,39 @@ def _msd_radix_rec[dtype: DType, is_signed: Bool](
     """
     if n <= 32:
         if dest_is_src:
-            _radix_insertion_sort[dtype, is_signed](src, n)
+            _radix_small_sort[dtype, is_signed](src, n)
         else:
             _radix_copy[dtype](dst, src.as_imm(), n)
-            _radix_insertion_sort[dtype, is_signed](dst, n)
+            _radix_small_sort[dtype, is_signed](dst, n)
         return
     if shift < 0:
         if not dest_is_src:
             _radix_copy[dtype](dst, src.as_imm(), n)
         return
+    comptime if (
+        dtype == DType.uint64 and CompilationTarget._has_feature["avx512f"]()
+    ):
+        if allow_4bit and shift >= 8 and n <= 224:
+            var l3_buf = Array[UInt64, 512](uninitialized=True)
+            var l3p = l3_buf.unsafe_ptr()
+            if dest_is_src:
+                _msd_l3_4bit_local[is_signed](
+                    src.unsafe_bitcast[UInt64](),
+                    dst.unsafe_bitcast[UInt64](),
+                    n,
+                    shift + 4,
+                    l3p,
+                )
+            else:
+                _radix_copy[dtype](dst, src.as_imm(), n)
+                _msd_l3_4bit_local[is_signed](
+                    dst.unsafe_bitcast[UInt64](),
+                    src.unsafe_bitcast[UInt64](),
+                    n,
+                    shift + 4,
+                    l3p,
+                )
+            return
 
     var sh = UInt64(shift)
     var counts = Array[UInt32, 256](fill=0)
@@ -437,9 +777,9 @@ def _msd_radix_rec[dtype: DType, is_signed: Bool](
                 _radix_copy[dtype](
                     src.unsafe_offset(start), dst.as_imm().unsafe_offset(start), sz
                 )
-                _radix_insertion_sort[dtype, is_signed](src.unsafe_offset(start), sz)
+                _radix_small_sort[dtype, is_signed](src.unsafe_offset(start), sz)
             else:
-                _radix_insertion_sort[dtype, is_signed](dst.unsafe_offset(start), sz)
+                _radix_small_sort[dtype, is_signed](dst.unsafe_offset(start), sz)
         else:
             _msd_radix_rec[dtype, is_signed](
                 dst.unsafe_offset(start),
@@ -519,6 +859,8 @@ def _radix_sort_uint[dtype: DType, is_signed: Bool](
         var o2 = Array[UInt32, 256](uninitialized=True)
         var c2p = c2.unsafe_ptr()
         var o2p = o2.unsafe_ptr()
+        var l3_buf = Array[UInt64, 512](uninitialized=True)
+        var l3p = l3_buf.unsafe_ptr()
         var zero_vec = SIMD[DType.uint32, 16](0)
         var start = 0
         for b in range(256):
@@ -529,7 +871,7 @@ def _radix_sort_uint[dtype: DType, is_signed: Bool](
                         ptr.unsafe_offset(start), tmp.as_imm().unsafe_offset(start), sz
                     )
                     if sz > 1:
-                        _radix_insertion_sort[dtype, is_signed](
+                        _radix_small_sort[dtype, is_signed](
                             ptr.unsafe_offset(start), sz
                         )
                 start += sz
@@ -575,17 +917,39 @@ def _radix_sort_uint[dtype: DType, is_signed: Bool](
                             p.unsafe_offset(1).unsafe_store(a)
                     elif ssz > 2:
                         if ssz <= 32:
-                            _radix_insertion_sort[dtype, is_signed](
+                            _radix_small_sort[dtype, is_signed](
                                 bdst.unsafe_offset(ss), ssz
                             )
                         else:
-                            _msd_radix_rec[dtype, is_signed](
-                                bdst.unsafe_offset(ss),
-                                bsrc.unsafe_offset(ss),
-                                ssz,
-                                l2_shift - 8,
-                                True,
-                            )
+                            comptime if (
+                                dtype == DType.uint64
+                                and l2_shift >= 8
+                                and CompilationTarget._has_feature["avx512f"]()
+                            ):
+                                if ssz <= 512:
+                                    _msd_l3_4bit_local[is_signed](
+                                        bdst.unsafe_offset(ss).unsafe_bitcast[UInt64](),
+                                        bsrc.unsafe_offset(ss).unsafe_bitcast[UInt64](),
+                                        ssz,
+                                        l2_shift - 4,
+                                        l3p,
+                                    )
+                                else:
+                                    _msd_radix_rec[dtype, is_signed](
+                                        bdst.unsafe_offset(ss),
+                                        bsrc.unsafe_offset(ss),
+                                        ssz,
+                                        l2_shift - 8,
+                                        True,
+                                    )
+                            else:
+                                _msd_radix_rec[dtype, is_signed](
+                                    bdst.unsafe_offset(ss),
+                                    bsrc.unsafe_offset(ss),
+                                    ssz,
+                                    l2_shift - 8,
+                                    True,
+                                )
                     ss += ssz
             start += sz
         dealloc(tmp_alloc^)
