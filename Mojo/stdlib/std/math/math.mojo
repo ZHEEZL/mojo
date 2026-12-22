@@ -3081,7 +3081,7 @@ def _call_libm[
     comptime if dtype not in [DType.float32, DType.float64]:
         # Coerce to f32 if the value is not representable by libm.
         var arg_f32 = arg.cast[.float32]()
-        return _call_libm[func_name](arg_f32).cast[dtype]()
+        return _narrow_from_f32[dtype](_call_libm[func_name](arg_f32))
 
     comptime libm_name = func_name + ("f" if dtype == .float32 else "")
     var res = SIMD[dtype, width]()
@@ -5807,16 +5807,79 @@ def _log10_impl[
     return ((bits.lt(0) & ~is_zero) | isnan(x)).select(nan[dtype](), result)
 
 
+@inline(.always)
+def _has_f32_subnormal[
+    width: SIMDLength, //
+](x: SIMD[DType.float32, width]) -> Bool:
+    """Returns True if any lane of `x` is a float32 subnormal.
+
+    Every bfloat16 subnormal is a float32 subnormal, and the hardware
+    conversion flushes float32 subnormal inputs to zero, so this is exactly
+    the set of inputs that must take the bitwise path."""
+    comptime U = SIMD[type_of(x.to_bits()).dtype, width]
+    var abs_b = x.to_bits() & U(0x7FFFFFFF)
+    # Only float32 subnormals that round to a non-zero bfloat16 (0x8001..0x7FFFFF)
+    # differ from VCVTNEPS2BF16 (which always flushes subnormals to +-0).
+    # Unsigned wraparound maps 0..0x8000 above 0x007F7FFF, and 0x00800000 maps
+    # to 0x007F7FFF, so (|x| - 0x8001) < 0x007F7FFF is exact.
+    return (abs_b - U(0x8001)).lt(U(0x007F7FFF)).reduce_or()
+
+
+@inline(.always)
+def _narrow_f32_to_bf16_hybrid[
+    width: SIMDLength, //
+](x: SIMD[DType.float32, width]) -> SIMD[DType.bfloat16, width]:
+    """Hardware conversion when no lane is a float32 subnormal, bitwise
+    round-to-nearest-even otherwise."""
+    if _has_f32_subnormal(x):
+        return _narrow_f32_to_bf16_bits(x)
+    return x.cast[DType.bfloat16]()
+
+
+@inline(.always)
+def _narrow_f32_to_bf16[
+    width: SIMDLength, //
+](x: SIMD[DType.float32, width]) -> SIMD[DType.bfloat16, width]:
+    """Narrows float32 to bfloat16, keeping subnormals on targets whose
+    hardware conversion flushes them.
+
+    Measured on a Zen 4 host (ps per element): the bitwise path is cheapest
+    for a single lane, the hybrid wins from 8 lanes up, and at 32 lanes two
+    16-lane hybrid halves beat one hybrid over 32 lanes because the hardware
+    conversion is a 512-bit op that LLVM splits into two anyway, while the
+    subnormal test then runs on half-width vectors.
+    """
+    comptime if CompilationTarget.has_bf16():
+        comptime if width == 1:
+            return _narrow_f32_to_bf16_bits(x)
+        comptime if width == 32:
+            var parts = x.split()
+            var lo = _narrow_f32_to_bf16_hybrid(parts[0])
+            var hi = _narrow_f32_to_bf16_hybrid(parts[1])
+            # `join` spells its result as `2 * Int(16)`; rebind to `width`.
+            return lo.join(hi)._refine[new_size=width]()
+        else:
+            return _narrow_f32_to_bf16_hybrid(x)
+    return x.cast[DType.bfloat16]()
+
+
 def _narrow_from_f32[
     width: SIMDLength, //, dtype: DType
 ](x: SIMD[.float32, width]) -> SIMD[dtype, width]:
     """Narrows a float32 result to a 16-bit `dtype`, keeping bfloat16
     subnormals that a plain `cast` flushes on targets that flush float32
-    subnormals (every bfloat16 subnormal is a float32 subnormal)."""
-    comptime if dtype == .bfloat16 and CurrentPlugin.flushes_subnormals[
-        .float32
-    ]:
-        return _narrow_f32_to_bf16_bits(x)._refine[dtype]()
+    subnormals (every bfloat16 subnormal is a float32 subnormal).
+
+    A target with AVX512-BF16 (or AVX10) lowers `cast` to VCVTNEPS2BF16,
+    which treats every float32 subnormal input as zero. Those targets take
+    the hybrid path in `_narrow_f32_to_bf16`: hardware conversion for normal
+    vectors, bitwise rounding only when a subnormal is present.
+    """
+    comptime if dtype == .bfloat16:
+        comptime if CurrentPlugin.flushes_subnormals[.float32]:
+            return _narrow_f32_to_bf16_bits(x)._refine[dtype]()
+        comptime if CompilationTarget.has_bf16():
+            return _narrow_f32_to_bf16(x)._refine[dtype]()
     return x.cast[dtype]()
 
 

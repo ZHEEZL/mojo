@@ -17,7 +17,7 @@ These are Mojo built-ins, so you don't need to import them.
 
 from std.math import ceil
 
-from std.sys import bit_width_of
+from std.sys import bit_width_of, size_of
 from std.bit import count_leading_zeros
 from std.collections import Span
 from std.memory.alloc import alloc, dealloc, Layout
@@ -247,6 +247,403 @@ def _quicksort[
 
         if pivot > 1:
             stack.append(interval.unsafe_subspan(offset=0, length=pivot))
+
+
+# ===-----------------------------------------------------------------------===#
+# radix sort (integral ascending, unstable)
+# ===-----------------------------------------------------------------------===#
+
+
+@inline(.always)
+def _radix_key[dtype: DType, is_signed: Bool](v: Scalar[dtype]) -> UInt64:
+    comptime bit_w = bit_width_of[dtype]()
+    comptime sign_xor = (UInt64(1) << UInt64(bit_w - 1)) if is_signed else UInt64(0)
+    return v.cast[DType.uint64]() ^ sign_xor
+
+
+@inline(.always)
+def _radix_copy[dtype: DType](
+    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    src: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
+    n: Int,
+):
+    comptime w = 64 // (bit_width_of[dtype]() // 8)
+    var i = 0
+    while i + w <= n:
+        dst.unsafe_store(i, src.unsafe_load[width=w](i))
+        i += w
+    while i < n:
+        dst.unsafe_offset(i).unsafe_store(src.unsafe_offset(i)[])
+        i += 1
+
+
+@inline(.always)
+def _radix_insertion_sort[dtype: DType, is_signed: Bool](
+    ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin], n: Int
+):
+    for i in range(1, n):
+        var v = ptr.unsafe_offset(i)[]
+        var kv = _radix_key[dtype, is_signed](v)
+        var j = i
+        while j > 0 and kv < _radix_key[dtype, is_signed](
+            ptr.unsafe_offset(j - 1)[]
+        ):
+            ptr.unsafe_offset(j).unsafe_store(ptr.unsafe_offset(j - 1)[])
+            j -= 1
+        ptr.unsafe_offset(j).unsafe_store(v)
+
+
+@inline(.always)
+def _radix_try_sorted_or_rev[dtype: DType, is_signed: Bool](
+    ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin], n: Int
+) -> Bool:
+    if n < 2:
+        return True
+    var i = 1
+    var prev_k = _radix_key[dtype, is_signed](ptr.unsafe_offset(0)[])
+    while i < n:
+        var k = _radix_key[dtype, is_signed](ptr.unsafe_offset(i)[])
+        if k < prev_k:
+            break
+        prev_k = k
+        i += 1
+    if i == n:
+        return True
+    var first_k = _radix_key[dtype, is_signed](ptr.unsafe_offset(0)[])
+    if i == 1 or prev_k == first_k:
+        var j = 1
+        var p = first_k
+        while j < n:
+            var k = _radix_key[dtype, is_signed](ptr.unsafe_offset(j)[])
+            if k > p:
+                break
+            p = k
+            j += 1
+        if j == n:
+            var l = 0
+            var r = n - 1
+            while l < r:
+                var t = ptr.unsafe_offset(l)[]
+                ptr.unsafe_offset(l).unsafe_store(ptr.unsafe_offset(r)[])
+                ptr.unsafe_offset(r).unsafe_store(t)
+                l += 1
+                r -= 1
+            return True
+    return False
+
+
+@inline(.always)
+def _radix_next_diff_shift[dtype: DType, is_signed: Bool](
+    ptr: ImmPointer[Scalar[dtype], ImmUntrackedOrigin], n: Int, shift: Int
+) -> Int:
+    """Returns highest differing byte shift strictly below `shift`, or -1 if all equal."""
+    if shift == 0:
+        return -1
+    var k0 = _radix_key[dtype, is_signed](ptr.unsafe_offset(0)[])
+    var diff: UInt64 = 0
+    for i in range(1, n):
+        diff |= _radix_key[dtype, is_signed](ptr.unsafe_offset(i)[]) ^ k0
+    if diff == 0:
+        return -1
+    var msb = 63 - Int(count_leading_zeros(diff))
+    var next_shift = msb & ~7
+    if next_shift >= shift:
+        return shift - 8
+    return next_shift
+
+
+def _msd_radix_rec[dtype: DType, is_signed: Bool](
+    src: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    n: Int,
+    shift: Int,
+    dest_is_src: Bool,
+):
+    """Out-of-place 8-bit MSD radix sort.
+
+    Reads from `src`, uses `dst` as scratch, and leaves the sorted elements in
+    `src` when `dest_is_src` is True, or in `dst` otherwise.
+    """
+    if n <= 32:
+        if dest_is_src:
+            _radix_insertion_sort[dtype, is_signed](src, n)
+        else:
+            _radix_copy[dtype](dst, src.as_imm(), n)
+            _radix_insertion_sort[dtype, is_signed](dst, n)
+        return
+    if shift < 0:
+        if not dest_is_src:
+            _radix_copy[dtype](dst, src.as_imm(), n)
+        return
+
+    var sh = UInt64(shift)
+    var counts = Array[UInt32, 256](fill=0)
+    var cptr = counts.unsafe_ptr()
+    for i in range(n):
+        var b = Int((_radix_key[dtype, is_signed](src.unsafe_offset(i)[]) >> sh) & 0xFF)
+        cptr.unsafe_offset(b).unsafe_store(cptr.unsafe_offset(b)[] + 1)
+
+    var first_b = Int((_radix_key[dtype, is_signed](src.unsafe_offset(0)[]) >> sh) & 0xFF)
+    if Int(cptr.unsafe_offset(first_b)[]) == n:
+        var next_shift = _radix_next_diff_shift[dtype, is_signed](
+            src.as_imm(), n, shift
+        )
+        if next_shift < 0:
+            if not dest_is_src:
+                _radix_copy[dtype](dst, src.as_imm(), n)
+            return
+        _msd_radix_rec[dtype, is_signed](src, dst, n, next_shift, dest_is_src)
+        return
+
+    var offsets = Array[UInt32, 256](uninitialized=True)
+    var optr = offsets.unsafe_ptr()
+    var sum: UInt32 = 0
+    for b in range(256):
+        optr.unsafe_offset(b).unsafe_store(sum)
+        sum += cptr.unsafe_offset(b)[]
+
+    for i in range(n):
+        var v = src.unsafe_offset(i)[]
+        var b = Int((_radix_key[dtype, is_signed](v) >> sh) & 0xFF)
+        var pos = Int(optr.unsafe_offset(b)[])
+        optr.unsafe_offset(b).unsafe_store(UInt32(pos + 1))
+        dst.unsafe_offset(pos).unsafe_store(v)
+
+    if shift == 0:
+        if dest_is_src:
+            _radix_copy[dtype](src, dst.as_imm(), n)
+        return
+
+    var next_shift = shift - 8
+    var start = 0
+    for b in range(256):
+        var sz = Int(cptr.unsafe_offset(b)[])
+        if sz == 0:
+            continue
+        if sz == 1:
+            if dest_is_src:
+                src.unsafe_offset(start).unsafe_store(dst.unsafe_offset(start)[])
+        elif sz == 2:
+            var a = dst.unsafe_offset(start)[]
+            var c = dst.unsafe_offset(start + 1)[]
+            var swap = _radix_key[dtype, is_signed](c) < _radix_key[dtype, is_signed](a)
+            var lo = c if swap else a
+            var hi = a if swap else c
+            var out = src.unsafe_offset(start) if dest_is_src else dst.unsafe_offset(start)
+            out.unsafe_store(lo)
+            out.unsafe_offset(1).unsafe_store(hi)
+        elif sz <= 32:
+            if dest_is_src:
+                _radix_copy[dtype](
+                    src.unsafe_offset(start), dst.as_imm().unsafe_offset(start), sz
+                )
+                _radix_insertion_sort[dtype, is_signed](src.unsafe_offset(start), sz)
+            else:
+                _radix_insertion_sort[dtype, is_signed](dst.unsafe_offset(start), sz)
+        else:
+            _msd_radix_rec[dtype, is_signed](
+                dst.unsafe_offset(start),
+                src.unsafe_offset(start),
+                sz,
+                next_shift,
+                not dest_is_src,
+            )
+        start += sz
+
+
+def _radix_sort_uint[dtype: DType, is_signed: Bool](
+    ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin], n: Int
+):
+    comptime bit_w = bit_width_of[dtype]()
+    comptime top_shift = bit_w - 8
+
+    comptime if top_shift == 0:
+        # 1-byte counting sort with zero heap allocation.
+        var counts = Array[UInt32, 256](fill=0)
+        var cptr = counts.unsafe_ptr()
+        for i in range(n):
+            var b = Int(_radix_key[dtype, is_signed](ptr.unsafe_offset(i)[]))
+            cptr.unsafe_offset(b).unsafe_store(cptr.unsafe_offset(b)[] + 1)
+        var out_idx = 0
+        comptime sign_xor = UInt64(0x80) if is_signed else UInt64(0)
+        for b in range(256):
+            var cnt = Int(cptr.unsafe_offset(b)[])
+            if cnt == 0:
+                continue
+            var val = Scalar[dtype](UInt64(b) ^ sign_xor)
+            for _ in range(cnt):
+                ptr.unsafe_offset(out_idx).unsafe_store(val)
+                out_idx += 1
+    else:
+        if _radix_try_sorted_or_rev[dtype, is_signed](ptr, n):
+            return
+
+        var tmp_alloc = alloc(Layout[Scalar[dtype]](length=n))
+        var tmp = tmp_alloc.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+
+        # Pass 1: top byte scatter ptr -> tmp.
+        comptime top_sh = UInt64(top_shift)
+        var counts = Array[UInt32, 256](fill=0)
+        var cptr = counts.unsafe_ptr()
+        for i in range(n):
+            var b = Int((_radix_key[dtype, is_signed](ptr.unsafe_offset(i)[]) >> top_sh) & 0xFF)
+            cptr.unsafe_offset(b).unsafe_store(cptr.unsafe_offset(b)[] + 1)
+
+        var first_b = Int((_radix_key[dtype, is_signed](ptr.unsafe_offset(0)[]) >> top_sh) & 0xFF)
+        if Int(cptr.unsafe_offset(first_b)[]) == n:
+            var next_shift = _radix_next_diff_shift[dtype, is_signed](
+                ptr.as_imm(), n, top_shift
+            )
+            if next_shift >= 0:
+                _msd_radix_rec[dtype, is_signed](ptr, tmp, n, next_shift, True)
+            dealloc(tmp_alloc^)
+            return
+
+        var offsets = Array[UInt32, 256](uninitialized=True)
+        var optr = offsets.unsafe_ptr()
+        var sum: UInt32 = 0
+        for b in range(256):
+            optr.unsafe_offset(b).unsafe_store(sum)
+            sum += cptr.unsafe_offset(b)[]
+        for j in range(n):
+            var v = ptr.unsafe_offset(j)[]
+            var b = Int((_radix_key[dtype, is_signed](v) >> top_sh) & 0xFF)
+            var pos = Int(optr.unsafe_offset(b)[])
+            optr.unsafe_offset(b).unsafe_store(UInt32(pos + 1))
+            tmp.unsafe_offset(pos).unsafe_store(v)
+
+        # Pass 2: each bucket in tmp scatters directly back into ptr (L1d friendly).
+        comptime l2_shift = top_shift - 8
+        comptime l2_sh = UInt64(l2_shift)
+        var c2 = Array[UInt32, 256](uninitialized=True)
+        var o2 = Array[UInt32, 256](uninitialized=True)
+        var c2p = c2.unsafe_ptr()
+        var o2p = o2.unsafe_ptr()
+        var zero_vec = SIMD[DType.uint32, 16](0)
+        var start = 0
+        for b in range(256):
+            var sz = Int(cptr.unsafe_offset(b)[])
+            if sz <= 32:
+                if sz > 0:
+                    _radix_copy[dtype](
+                        ptr.unsafe_offset(start), tmp.as_imm().unsafe_offset(start), sz
+                    )
+                    if sz > 1:
+                        _radix_insertion_sort[dtype, is_signed](
+                            ptr.unsafe_offset(start), sz
+                        )
+                start += sz
+                continue
+            var bsrc = tmp.unsafe_offset(start)
+            var bdst = ptr.unsafe_offset(start)
+            comptime for k in range(0, 256, 16):
+                c2p.unsafe_store(k, zero_vec)
+            for i in range(sz):
+                var sub = Int((_radix_key[dtype, is_signed](bsrc.unsafe_offset(i)[]) >> l2_sh) & 0xFF)
+                c2p.unsafe_offset(sub).unsafe_store(c2p.unsafe_offset(sub)[] + 1)
+            var first_sb = Int((_radix_key[dtype, is_signed](bsrc.unsafe_offset(0)[]) >> l2_sh) & 0xFF)
+            if Int(c2p.unsafe_offset(first_sb)[]) == sz:
+                var next_shift = _radix_next_diff_shift[dtype, is_signed](
+                    bsrc.as_imm(), sz, l2_shift
+                )
+                if next_shift < 0:
+                    _radix_copy[dtype](bdst, bsrc.as_imm(), sz)
+                else:
+                    _msd_radix_rec[dtype, is_signed](bsrc, bdst, sz, next_shift, False)
+                start += sz
+                continue
+            var s2: UInt32 = 0
+            for sb in range(256):
+                o2p.unsafe_offset(sb).unsafe_store(s2)
+                s2 += c2p.unsafe_offset(sb)[]
+            for i in range(sz):
+                var v = bsrc.unsafe_offset(i)[]
+                var sub = Int((_radix_key[dtype, is_signed](v) >> l2_sh) & 0xFF)
+                var pos = Int(o2p.unsafe_offset(sub)[])
+                o2p.unsafe_offset(sub).unsafe_store(UInt32(pos + 1))
+                bdst.unsafe_offset(pos).unsafe_store(v)
+            comptime if l2_shift > 0:
+                var ss = 0
+                for sb in range(256):
+                    var ssz = Int(c2p.unsafe_offset(sb)[])
+                    if ssz == 2:
+                        var p = bdst.unsafe_offset(ss)
+                        var a = p.unsafe_offset(0)[]
+                        var c = p.unsafe_offset(1)[]
+                        if _radix_key[dtype, is_signed](c) < _radix_key[dtype, is_signed](a):
+                            p.unsafe_offset(0).unsafe_store(c)
+                            p.unsafe_offset(1).unsafe_store(a)
+                    elif ssz > 2:
+                        if ssz <= 32:
+                            _radix_insertion_sort[dtype, is_signed](
+                                bdst.unsafe_offset(ss), ssz
+                            )
+                        else:
+                            _msd_radix_rec[dtype, is_signed](
+                                bdst.unsafe_offset(ss),
+                                bsrc.unsafe_offset(ss),
+                                ssz,
+                                l2_shift - 8,
+                                True,
+                            )
+                    ss += ssz
+            start += sz
+        dealloc(tmp_alloc^)
+
+
+@inline(.always)
+def _radix_sort_integral[T: Copyable & Comparable](span: MutSpan[T, _]):
+    var n = len(span)
+    comptime if T == UInt8:
+        _radix_sort_uint[DType.uint8, False](
+            span.unsafe_ptr().unsafe_bitcast[UInt8]().unsafe_origin_cast[MutUntrackedOrigin](), n
+        )
+    elif T == Int8:
+        _radix_sort_uint[DType.uint8, True](
+            span.unsafe_ptr().unsafe_bitcast[UInt8]().unsafe_origin_cast[MutUntrackedOrigin](), n
+        )
+    elif T == UInt16:
+        _radix_sort_uint[DType.uint16, False](
+            span.unsafe_ptr().unsafe_bitcast[UInt16]().unsafe_origin_cast[MutUntrackedOrigin](), n
+        )
+    elif T == Int16:
+        _radix_sort_uint[DType.uint16, True](
+            span.unsafe_ptr().unsafe_bitcast[UInt16]().unsafe_origin_cast[MutUntrackedOrigin](), n
+        )
+    elif T == UInt32:
+        _radix_sort_uint[DType.uint32, False](
+            span.unsafe_ptr().unsafe_bitcast[UInt32]().unsafe_origin_cast[MutUntrackedOrigin](), n
+        )
+    elif T == Int32:
+        _radix_sort_uint[DType.uint32, True](
+            span.unsafe_ptr().unsafe_bitcast[UInt32]().unsafe_origin_cast[MutUntrackedOrigin](), n
+        )
+    elif T == UInt64:
+        _radix_sort_uint[DType.uint64, False](
+            span.unsafe_ptr().unsafe_bitcast[UInt64]().unsafe_origin_cast[MutUntrackedOrigin](), n
+        )
+    elif T == Int64:
+        _radix_sort_uint[DType.uint64, True](
+            span.unsafe_ptr().unsafe_bitcast[UInt64]().unsafe_origin_cast[MutUntrackedOrigin](), n
+        )
+    elif T == UInt:
+        comptime if size_of[UInt]() == 8:
+            _radix_sort_uint[DType.uint64, False](
+                span.unsafe_ptr().unsafe_bitcast[UInt64]().unsafe_origin_cast[MutUntrackedOrigin](), n
+            )
+        else:
+            _radix_sort_uint[DType.uint32, False](
+                span.unsafe_ptr().unsafe_bitcast[UInt32]().unsafe_origin_cast[MutUntrackedOrigin](), n
+            )
+    elif T == Int:
+        comptime if size_of[Int]() == 8:
+            _radix_sort_uint[DType.uint64, True](
+                span.unsafe_ptr().unsafe_bitcast[UInt64]().unsafe_origin_cast[MutUntrackedOrigin](), n
+            )
+        else:
+            _radix_sort_uint[DType.uint32, True](
+                span.unsafe_ptr().unsafe_bitcast[UInt32]().unsafe_origin_cast[MutUntrackedOrigin](), n
+            )
 
 
 # ===-----------------------------------------------------------------------===#
@@ -552,7 +949,24 @@ def sort[
     def _cmp_fn(a: T, b: T) -> Bool:
         return a < b
 
-    sort[stable=stable](span, _cmp_fn)
+    comptime if not stable and (
+        T == UInt64
+        or T == Int64
+        or T == UInt32
+        or T == Int32
+        or T == UInt16
+        or T == Int16
+        or T == UInt8
+        or T == Int8
+        or T == UInt
+        or T == Int
+    ):
+        if len(span) >= 256 and len(span) <= Int(UInt32.max):
+            _radix_sort_integral[T](span)
+            return
+        sort[stable=False](span, _cmp_fn)
+    else:
+        sort[stable=stable](span, _cmp_fn)
 
 
 # ===-----------------------------------------------------------------------===#

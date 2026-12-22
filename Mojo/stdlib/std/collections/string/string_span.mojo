@@ -43,9 +43,9 @@ from std.hash.hasher import Hasher
 from std.format._utils import _TotalWritableBytes, _FlushingWriteBuffer
 from std.math import align_down, iota
 from std.os import PathLike, abort
-from std.sys import simd_width_of
+from std.sys import CompilationTarget, simd_width_of
 from std.ffi import c_char, CStringSpan
-from std.sys.intrinsics import likely, unlikely
+from std.sys.intrinsics import likely, llvm_intrinsic, unlikely
 
 from std.bit import count_trailing_zeros
 from std.bit.mask import splat
@@ -2282,11 +2282,68 @@ struct StringSpan[origin: ImmOrigin](
                 i = width - (Int(ptr) & (width - 1))
                 var first = ptr.unsafe_load[width=width](0).eq(needle)
                 total = (first & lanes.lt(UInt8(i))).reduce_bit_count()
-            while i <= len(data) - 4 * width:
-                comptime for j in range(4):
-                    var chunk = ptr.unsafe_load[width=width](i + j * width)
-                    total += chunk.eq(needle).reduce_bit_count()
-                i += 4 * width
+            comptime if (
+                width == 64 and CompilationTarget._has_feature["avx512bw"]()
+            ):
+                # Accumulate up to 255 iterations per uint8 lane, then collapse
+                # with a single VPSADBW per accumulator to avoid widening trees.
+                var zero = SIMD[DType.uint8, 64](0)
+                while i <= len(data) - 4 * width:
+                    var remaining_iters = (len(data) - i) // (4 * width)
+                    var batch = remaining_iters if remaining_iters < 255 else 255
+                    var acc0 = SIMD[DType.uint8, 64](0)
+                    var acc1 = SIMD[DType.uint8, 64](0)
+                    var acc2 = SIMD[DType.uint8, 64](0)
+                    var acc3 = SIMD[DType.uint8, 64](0)
+                    for _ in range(batch):
+                        acc0 += (
+                            ptr.unsafe_load[width=64](i)
+                            .eq(needle)
+                            .cast[DType.uint8]()
+                        )
+                        acc1 += (
+                            ptr.unsafe_load[width=64](i + 64)
+                            .eq(needle)
+                            .cast[DType.uint8]()
+                        )
+                        acc2 += (
+                            ptr.unsafe_load[width=64](i + 128)
+                            .eq(needle)
+                            .cast[DType.uint8]()
+                        )
+                        acc3 += (
+                            ptr.unsafe_load[width=64](i + 192)
+                            .eq(needle)
+                            .cast[DType.uint8]()
+                        )
+                        i += 256
+                    var s0 = llvm_intrinsic[
+                        "llvm.x86.avx512.psad.bw.512",
+                        SIMD[DType.uint64, 8],
+                        has_side_effect=False,
+                    ](acc0, zero)
+                    var s1 = llvm_intrinsic[
+                        "llvm.x86.avx512.psad.bw.512",
+                        SIMD[DType.uint64, 8],
+                        has_side_effect=False,
+                    ](acc1, zero)
+                    var s2 = llvm_intrinsic[
+                        "llvm.x86.avx512.psad.bw.512",
+                        SIMD[DType.uint64, 8],
+                        has_side_effect=False,
+                    ](acc2, zero)
+                    var s3 = llvm_intrinsic[
+                        "llvm.x86.avx512.psad.bw.512",
+                        SIMD[DType.uint64, 8],
+                        has_side_effect=False,
+                    ](acc3, zero)
+                    total += Int(((s0 + s1) + (s2 + s3)).reduce_add())
+            else:
+                while i <= len(data) - 4 * width:
+                    comptime for j in range(4):
+                        var chunk = ptr.unsafe_load[width=width](i + j * width)
+                        total += chunk.eq(needle).reduce_bit_count()
+                    i += 4 * width
             while i <= len(data) - width:
                 var block = ptr.unsafe_load[width=width](i)
                 total += block.eq(needle).reduce_bit_count()
@@ -2336,11 +2393,11 @@ struct StringSpan[origin: ImmOrigin](
                 return False
             i = width - (Int(ptr) & (width - 1))
             while i <= len(data) - 4 * width:
-                var largest = ptr.unsafe_load[width=width](i) - zero
-                comptime for j in range(1, 4):
-                    var chunk = ptr.unsafe_load[width=width](i + j * width)
-                    largest = max(largest, chunk - zero)
-                if largest.gt(9).reduce_or():
+                var c0 = ptr.unsafe_load[width=width](i) - zero
+                var c1 = ptr.unsafe_load[width=width](i + width) - zero
+                var c2 = ptr.unsafe_load[width=width](i + 2 * width) - zero
+                var c3 = ptr.unsafe_load[width=width](i + 3 * width) - zero
+                if max(max(c0, c1), max(c2, c3)).gt(9).reduce_or():
                     return False
                 i += 4 * width
         while i <= len(data) - width:

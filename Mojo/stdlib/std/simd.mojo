@@ -51,6 +51,7 @@ from std.collections.string.string import (
 from std.hash.hasher import Hasher
 from std.math import Ceilable, CeilDivable, Floorable, Truncable
 from std.math.math import trunc
+from std.math.math import _has_f32_subnormal, _narrow_f32_to_bf16_bits
 from std._plugin import CurrentPlugin
 from std.sys import (
     CompilationTarget,
@@ -2597,6 +2598,20 @@ struct SIMD[dtype: DType, length: SIMDLength](
                 fastmathFlags=__mlir_attr.`#pop.fmf<fast>`,
             ](self._mlir_value)
             return SIMD[.uint32, Self.length](mlir_value=uint).cast[target]()
+
+        # On a target with AVX512-BF16 (or AVX10, or AVX-NE-CONVERT) LLVM
+        # lowers a float32-to-bfloat16 cast to VCVTNEPS2BF16, which treats
+        # every float32 subnormal input as zero. Normal values keep the
+        # hardware path; a vector holding a subnormal takes the bitwise
+        # round-to-nearest-even path instead.
+        comptime if (
+            Self.dtype == DType.float32
+            and target == DType.bfloat16
+            and CompilationTarget.has_bf16()
+        ):
+            var as_f32 = self._refine[DType.float32]()
+            if _has_f32_subnormal(as_f32):
+                return _narrow_f32_to_bf16_bits(as_f32)._refine[target]()
 
         var res = __mlir_op.`pop.cast`[
             _type=SIMD[target, Self.length]._mlir_type,
