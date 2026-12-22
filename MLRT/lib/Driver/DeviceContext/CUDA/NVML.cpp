@@ -25,6 +25,8 @@ namespace M::Driver {
 
 #if MODULAR_LINUX
 const char nvmlLibName[] = "libnvidia-ml.so.1";
+#elif MODULAR_WINDOWS
+const char nvmlLibName[] = "nvml.dll";
 #else
 const char nvmlLibName[] = "";
 #endif

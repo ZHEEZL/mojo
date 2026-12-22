@@ -23,6 +23,14 @@
 #ifdef __APPLE__
 #include <mach/mach.h>
 #include <sys/sysctl.h>
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 using namespace M::Target;
@@ -274,6 +282,14 @@ llvm::Expected<HostMemory> M::Target::queryHostMemory() {
 
   return darwinHostMemory(total, pageSize, stats.free_count,
                           stats.inactive_count);
+#elif defined(_WIN32)
+  MEMORYSTATUSEX status{};
+  status.dwLength = sizeof(status);
+  if (!GlobalMemoryStatusEx(&status) || status.ullTotalPhys == 0)
+    return makeError("Unable to query Windows host memory via GlobalMemoryStatusEx");
+  return HostMemory{
+      static_cast<size_t>(status.ullTotalPhys),
+      static_cast<size_t>(std::min(status.ullAvailPhys, status.ullTotalPhys))};
 #else
   return makeError("Host memory query is not supported on this platform");
 #endif

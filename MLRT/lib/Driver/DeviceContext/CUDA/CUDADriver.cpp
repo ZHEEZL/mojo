@@ -30,6 +30,8 @@ namespace M::Driver {
 
 #if MODULAR_LINUX
 const char CUDADriver::lib_name[] = "libcuda.so.1";
+#elif MODULAR_WINDOWS
+const char CUDADriver::lib_name[] = "nvcuda.dll";
 #else
 const char CUDADriver::lib_name[] = "";
 #endif

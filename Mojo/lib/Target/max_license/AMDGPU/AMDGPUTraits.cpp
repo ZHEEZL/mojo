@@ -37,6 +37,7 @@ static constexpr TargetTraits::AcceleratorArch kAMDGPUAcceleratorArchs[] = {
     {"mi355x", "(alias) -> gfx950"},
     {"gfx1030", "RDNA2 (Radeon 6900)"},
     {"gfx1033", "RDNA2 (Van Gogh)"},
+    {"gfx1036", "RDNA2 (Radeon 610M)"},
     {"gfx1100", "RDNA3 (Radeon 7900)"},
     {"gfx1101", "RDNA3 (Radeon 7800/7700)"},
     {"gfx1102", "RDNA3 (Radeon 7600)"},

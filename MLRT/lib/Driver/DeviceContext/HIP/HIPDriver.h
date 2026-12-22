@@ -838,6 +838,15 @@ public:
   /// UUID rather than failing on a ROCm that predates the query.
   bool hasDeviceGetUuid() const { return hipDeviceGetUuid_ != nullptr; }
 
+  /// Returns true when hipGetDevicePropertiesR0600 was loaded (used as a
+  /// fallback to query gcnArchName when HSA runtime is unavailable).
+  bool hasGetDevicePropertiesR0600() const {
+    return hipGetDevicePropertiesR0600_ != nullptr;
+  }
+
+  /// Returns true when the optional HSA runtime library was loaded.
+  bool hasHsaRuntime() const { return hsa_init_ != nullptr; }
+
   /// Whether this driver can record a value-wait into a graph being captured.
   /// hipGraphAddBatchMemOpNode only appeared in ROCm 6.4, and the capture-info
   /// entry points it has to be paired with are equally optional here so that an

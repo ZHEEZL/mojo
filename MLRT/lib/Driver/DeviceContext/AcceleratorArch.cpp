@@ -39,6 +39,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <optional>
 #include <set>
@@ -271,6 +272,34 @@ MODULAR_CXX_EXPORT ErrorOr<std::string> getHIPArchName(hipDevice_t device) {
   // `hipDeviceAttributeComputeCapabilityMinor`, but lack the last digit.
 
   DEFINE_OR_RETURN_ERROR(const HIPDriver &, driver, HIPDriver::get());
+
+  // When the HSA runtime is unavailable (e.g., Windows driver-only HIP
+  // installs without hsa-runtime64.dll), query gcnArchName from the versioned
+  // ROCm 6.0 device properties struct (char gcnArchName[256] at offset 1160).
+  if (!driver.hasHsaRuntime()) {
+    if (!driver.hasGetDevicePropertiesR0600())
+      return Error("Failed to initialize HSA runtime and "
+                   "hipGetDevicePropertiesR0600 is unavailable");
+    std::vector<char> props(4096, 0);
+    HIP_CHECK_ERR(driver.hipGetDevicePropertiesR0600(props.data(), device));
+    constexpr size_t kGcnArchNameOffset = 1160;
+    constexpr size_t kGcnArchNameSize = 256;
+    const char *raw = props.data() + kGcnArchNameOffset;
+    size_t len = strnlen(raw, kGcnArchNameSize);
+    std::string archName(raw, len);
+    size_t gfxPos = archName.find("gfx");
+    if (gfxPos == std::string::npos)
+      return Error(
+          "Could not determine gfx architecture from hipGetDevicePropertiesR0600");
+    size_t end = gfxPos + 3;
+    while (end < archName.size() && std::isdigit(static_cast<unsigned char>(archName[end])))
+      ++end;
+    if (end == gfxPos + 3)
+      return Error(
+          "Invalid gfx architecture from hipGetDevicePropertiesR0600: " +
+          archName);
+    return archName.substr(gfxPos, end - gfxPos);
+  }
 
   // Initialize HSA runtime if available.
   if (driver.HsaInit() != HSA_STATUS_SUCCESS)

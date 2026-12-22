@@ -1587,6 +1587,7 @@ static ErrorOr<BufferRef> createSharedObject(BufferRef buf,
 
   if (objFileOr.isError())
     return Error("failed to write object binary into a file");
+  objFileOr->close();
 
   std::string objFilePath = pathToUTF8(objFileOr->getPath());
   std::string sharedObjName =
@@ -1648,6 +1649,8 @@ static ErrorOr<BufferRef> createSharedObject(BufferRef buf,
   std::optional<TempFile> linkerErrorFile;
   if (!linkerErrorFileOr.isError()) {
     linkerErrorFile.emplace(std::move(*linkerErrorFileOr));
+    // Close before redirecting stderr so Windows child processes can open it.
+    linkerErrorFile->close();
   }
   // If we couldn't create the error file, continue anyway - it's not critical.
 
@@ -1667,13 +1670,12 @@ static ErrorOr<BufferRef> createSharedObject(BufferRef buf,
         ("failed to generate " + backend.name() + " shared object binary")
             .str();
     if (linkerErrorFile) {
-      std::string linkerOutput =
-          llvm::MemoryBuffer::getFile(linkerErrorFile->getPath().string())
-              .get()
-              ->getBuffer()
-              .str();
-      if (!linkerOutput.empty())
-        return Error(Twine(errorPrefix) + errorMsg + ":\n" + linkerOutput);
+      if (auto errBuf =
+              llvm::MemoryBuffer::getFile(linkerErrorFile->getPath().string())) {
+        std::string linkerOutput = (*errBuf)->getBuffer().str();
+        if (!linkerOutput.empty())
+          return Error(Twine(errorPrefix) + errorMsg + ":\n" + linkerOutput);
+      }
     }
     return Error(Twine(errorPrefix) + errorMsg);
   }

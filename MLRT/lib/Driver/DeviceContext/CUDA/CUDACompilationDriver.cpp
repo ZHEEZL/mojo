@@ -26,11 +26,22 @@
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace M::Driver {
 
 #if MODULAR_LINUX
 const char nvptxLibName[] = "libNVPTX.so";
+#elif MODULAR_WINDOWS
+const char nvptxLibName[] = "NVPTX.dll";
 #else
 const char nvptxLibName[] = "";
 #endif
@@ -54,10 +65,26 @@ void *openNVPTXLibrary() {
     if (void *lib = dlopen(runfilesPath->c_str(), RTLD_NOW | RTLD_LOCAL))
       return lib;
 
-  // Installed layouts place it alongside the other shared libraries. mingw
-  // has no dladdr, and on Windows this function is unreachable anyway
-  // (nvptxLibName is empty), so the branch is fenced rather than emulated.
-#ifndef _WIN32
+  // Installed layouts place it alongside the other shared libraries.
+#ifdef _WIN32
+  HMODULE self = nullptr;
+  if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         reinterpret_cast<LPCSTR>(&openNVPTXLibrary), &self)) {
+    char buf[MAX_PATH] = {};
+    DWORD n = GetModuleFileNameA(self, buf, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) {
+      llvm::SmallString<128> moduleDir(llvm::StringRef(buf, n));
+      llvm::sys::path::remove_filename(moduleDir);
+      for (llvm::StringRef subdir : {".", "../lib"}) {
+        llvm::SmallString<128> candidate(moduleDir);
+        llvm::sys::path::append(candidate, subdir, nvptxLibName);
+        if (void *lib = dlopen(candidate.c_str(), RTLD_NOW | RTLD_LOCAL))
+          return lib;
+      }
+    }
+  }
+#else
   Dl_info info;
   if (dladdr(reinterpret_cast<const void *>(&openNVPTXLibrary), &info) != 0 &&
       info.dli_fname != nullptr) {

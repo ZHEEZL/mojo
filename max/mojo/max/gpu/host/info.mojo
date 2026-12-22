@@ -80,6 +80,7 @@ from max._plugin.hip.targets import (
     MI300X,
     MI355X,
     MI455X,
+    Radeon610m,
     Radeon6900,
     Radeon7600,
     Radeon7800,

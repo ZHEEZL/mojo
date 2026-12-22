@@ -271,8 +271,8 @@ ErrorOr<DriverVersion &> HIPDevice::getDriverVersion() const {
 }
 
 ErrorOrSuccess HIPDevice::isCompatible() const {
-#if !MODULAR_LINUX
-  return Error("AMD GPUs are only supported on Linux based systems.");
+#if !MODULAR_LINUX && !MODULAR_WINDOWS
+  return Error("AMD GPUs are only supported on Linux and Windows systems.");
 #endif
 
   DEFINE_OR_RETURN_ERROR(int, computeCapability, computeCapability());
@@ -689,7 +689,7 @@ ErrorOr<Device::MemInfo> HIPDevice::getMemoryInfo() const {
   HIP_WITH_DEV_ERR(*this);
   HIP_CHECK_ERR(driver_.hipMemGetInfo(&freeBytes, &memInfo.total));
   memInfo.free = freeBytes;
-#if MODULAR_LINUX
+#if MODULAR_LINUX || MODULAR_WINDOWS
   DEFINE_OR_RETURN_ERROR(bool, unified, isHostUnified());
   if (unified)
     return getHostUnifiedMemoryInfo(memInfo);
@@ -767,7 +767,7 @@ ErrorOr<HIPDevice &> HIPDevice::get(int id) {
     HIP_CHECK_ERR(driver.hipMemGetInfo(&freeBytes, &memInfo.total));
     memInfo.free = freeBytes;
 
-#if MODULAR_LINUX
+#if MODULAR_LINUX || MODULAR_WINDOWS
     int integrated = 0;
     HIP_CHECK_ERR(driver.hipDeviceGetAttribute(
         &integrated, hipDeviceAttribute_t::hipDeviceAttributeIntegrated,
@@ -808,14 +808,22 @@ ErrorOr<HIPDevice &> HIPDevice::get(int id) {
 /// substitutions (safe from injection since device IDs are always small
 /// non-negative integers).
 static std::string runShellCommand(const char *cmd) {
+#ifdef _WIN32
+  FILE *pipe = _popen(cmd, "r");
+#else
   FILE *pipe = popen(cmd, "r");
+#endif
   if (!pipe)
     return {};
   char buf[512] = {};
   std::string result;
   if (fgets(buf, sizeof(buf), pipe) != nullptr)
     result = buf;
+#ifdef _WIN32
+  _pclose(pipe);
+#else
   pclose(pipe);
+#endif
   return result;
 }
 
@@ -837,6 +845,7 @@ ErrorOrSuccess HIPDevice::runHealthcheck() const {
   // The CLI output format may change across ROCm versions — if throttle
   // detection breaks after a ROCm upgrade, check `amd-smi metric` output
   // and update the parsing accordingly.
+#ifndef _WIN32
   // Safe: id() is always a small non-negative integer (%d format).
   char throttleCmd[256];
   snprintf(throttleCmd, sizeof(throttleCmd),
@@ -856,6 +865,7 @@ ErrorOrSuccess HIPDevice::runHealthcheck() const {
     if (throttleLine.find("HBM_THERMAL") != std::string::npos)
       data.throttleReasons |= GPUHealthData::THROTTLE_HBM_THERMAL;
   }
+#endif
   // Empty output means amd-smi not found or no THROTTLE_STATUS field;
   // leave unqueried.
 

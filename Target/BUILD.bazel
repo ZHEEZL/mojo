@@ -625,6 +625,12 @@ modular_cc_test(
 
 modular_cc_library(
     name = "Support",
+    # Resolve Utils.obj's local COMDATs before MSVC picks up matching
+    # template instantiations from the CompilerRT import library.
+    alwayslink = select({
+        "@platforms//os:windows": True,
+        "//conditions:default": False,
+    }),
     srcs = glob(["lib/Support/*.cpp"]),
     hdrs = glob(["lib/Support/*.h"]),
     textual_hdrs = glob(["lib/Support/*.inc"]),

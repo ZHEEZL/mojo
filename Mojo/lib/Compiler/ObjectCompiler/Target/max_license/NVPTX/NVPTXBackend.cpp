@@ -197,7 +197,7 @@ public:
           ", failed to create cuda compilation device to compile to cubin");
     }
 
-#if MODULAR_LINUX
+#if MODULAR_LINUX || MODULAR_WINDOWS
     if (!llvm::sys::Process::GetEnv("MODULAR_NVPTX_COMPILER_PATH")) {
       // We don't use NVPTXCompiler when MODULAR_NVPTX_COMPILER_PATH is set as a
       // way to fallback to lower version of CUDA.

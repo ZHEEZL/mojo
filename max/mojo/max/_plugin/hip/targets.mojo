@@ -58,6 +58,7 @@ struct HipTargets(TargetAcceleratorCollection):
         TargetAccelerator[MI455X,      ["gfx1250", "mi455x"]],
         TargetAccelerator[Radeon6900,  ["gfx1030"]],
         TargetAccelerator[SteamDeck,   ["gfx1033"]],
+        TargetAccelerator[Radeon610m,  ["gfx1036"]],
         TargetAccelerator[Radeon7900,  ["gfx1100"]],
         TargetAccelerator[Radeon7800,  ["gfx1101"]],
         TargetAccelerator[Radeon7600,  ["gfx1102"]],
@@ -85,7 +86,8 @@ struct HipTargets(TargetAcceleratorCollection):
     def supported_archs_message() -> String:
         comptime amd_archs = (
             "gfx90a (MI250X), gfx942 (MI300X/MI300A), gfx950 (MI355X), gfx1030"
-            " (Radeon 6900), gfx1033 (Van Gogh), gfx1100 (Radeon 7900), gfx1101"
+            " (Radeon 6900), gfx1033 (Van Gogh), gfx1036 (Radeon 610M),"
+            " gfx1100 (Radeon 7900), gfx1101"
             " (Radeon 7800), gfx1102 (Radeon 7600), gfx1103 (Radeon 780M),"
             " gfx1150/gfx1151/gfx1152 (Radeon 8xx), gfx1200 (Radeon 9060),"
             " gfx1201 (Radeon 9070), gfx1250 (MI455X)"
@@ -591,6 +593,38 @@ comptime Radeon860m = CompilationTarget[
     ]
 ]()
 """Target configuration for AMD Radeon 860M GPU."""
+
+
+comptime Radeon610m = CompilationTarget[
+    _mlir_value=__mlir_attr[
+        `#kgen.target<triple = "amdgpu10.36-amd-amdhsa", `,
+        `stdlib_plugin = "hip", `,
+        `arch = "gfx1036", `,
+        `features = "", `,
+        `data_layout = "e-m:e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-p10:32:32-p11:32:32-p13:32:32-p14:32:32-p15:32:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9",`,
+        `index_bit_width = 64,`,
+        `simd_bit_width = 128,`,
+        `opaque_plugin = `,
+        _hip_plugins_with[
+            GPUInfo.from_family(
+                family=AMDRDNAFamily,
+                name="Radeon 610M",
+                api="hip",
+                arch_name="gfx1036",
+                compute=10.3,
+                version="RDNA2",
+                sm_count=1,
+            )
+        ],
+        `> : !kgen.target`,
+    ]
+]()
+"""Target configuration for the AMD Radeon 610M APU (Raphael, gfx1036).
+
+The 610M is the integrated RDNA2 GPU in Ryzen 7000 desktop APUs. HIP reports
+one compute unit for it on Windows, so `sm_count` follows the device rather
+than the die's nominal CU count.
+"""
 
 
 comptime SteamDeck = CompilationTarget[

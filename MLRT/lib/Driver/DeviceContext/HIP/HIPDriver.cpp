@@ -30,6 +30,11 @@ namespace M::Driver {
 #if MODULAR_LINUX
 const char HIPDriver::lib_name[] = "libamdhip64.so";
 const char hsa_lib_name[] = "libhsa-runtime64.so";
+#elif MODULAR_WINDOWS
+const char HIPDriver::lib_name[] = "amdhip64_6.dll";
+// Windows ROCm installs the HSA runtime under this name; absent on systems
+// without it, in which case the optional HSA symbols stay null.
+const char hsa_lib_name[] = "hsa-runtime64.dll";
 #else
 const char HIPDriver::lib_name[] = "";
 const char hsa_lib_name[] = "";
@@ -57,7 +62,15 @@ ErrorOr<std::unique_ptr<HIPDriver>> HIPDriver::allocAndInitDriver() {
 
   // Attempt to open the shared library of the HIP driver.
   // RTLD_GLOBAL allows UCX ROCm backend to also use these loaded symbols.
-  void *dl_lib = dlopen(lib_name, RTLD_NOW | RTLD_GLOBAL);
+  const char *loaded_lib_name = lib_name;
+  void *dl_lib = dlopen(loaded_lib_name, RTLD_NOW | RTLD_GLOBAL);
+#if MODULAR_WINDOWS
+  if (dl_lib == nullptr) {
+    // Fall back to ROCm 7 HIP runtime DLL if ROCm 6 is not installed.
+    loaded_lib_name = "amdhip64_7.dll";
+    dl_lib = dlopen(loaded_lib_name, RTLD_NOW | RTLD_GLOBAL);
+  }
+#endif
   if (dl_lib == nullptr) {
     return Error(llvm::Twine("Failed to open library \"") + lib_name +
                  "\": " + dlerror());
@@ -70,7 +83,7 @@ ErrorOr<std::unique_ptr<HIPDriver>> HIPDriver::allocAndInitDriver() {
   driver->name##_ = reinterpret_cast<t##name *>(dlsym(dl_lib, #name));         \
   if (driver->name##_ == nullptr) {                                            \
     return Error(llvm::Twine("Failed to find symbol \"") + #name +             \
-                 "\" in \"" + lib_name + "\"");                                \
+                 "\" in \"" + loaded_lib_name + "\"");                         \
   }
 
 // Optional entries: store nullptr on dlsym miss without returning an error.
@@ -86,7 +99,7 @@ ErrorOr<std::unique_ptr<HIPDriver>> HIPDriver::allocAndInitDriver() {
   if (driver->hipGetLastError_ == nullptr) {
     return Error(
         llvm::Twine("Failed to find symbol \"hipGetLastError\" in \"") +
-        lib_name + "\"");
+        loaded_lib_name + "\"");
   }
 
   int driverVersion = 0;

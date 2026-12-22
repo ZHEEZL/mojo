@@ -208,6 +208,10 @@ HIP_OPT_FUNC(hipMemcpyBatchAsync, Result, void **, const void **, size_t *,
 // initializes and only the UUID query reports not supported.
 HIP_OPT_FUNC(hipDeviceGetUuid, Result, hipUUID *, hipDevice_t)
 
+// Optional fallback for querying gcnArchName when hsa-runtime64.dll is not
+// installed (for example, Windows driver-only installations).
+HIP_OPT_FUNC(hipGetDevicePropertiesR0600, Result, void *, hipDevice_t)
+
 #ifdef HIP_OPT_FUNC_DEFINED_LOCALLY
 #undef HIP_OPT_FUNC
 #undef HIP_OPT_FUNC_DEFINED_LOCALLY

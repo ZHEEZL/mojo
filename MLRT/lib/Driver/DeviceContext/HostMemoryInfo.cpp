@@ -51,7 +51,7 @@ M::Driver::getHostUnifiedMemoryInfo(Device::MemInfo deviceMemoryInfo,
 
 ErrorOr<Device::MemInfo>
 M::Driver::getHostUnifiedMemoryInfo(Device::MemInfo deviceMemoryInfo) {
-#if MODULAR_LINUX
+#if MODULAR_LINUX || MODULAR_WINDOWS
   DEFINE_OR_RETURN_ERROR(Device::MemInfo, hostInfo, getHostMemoryInfo());
   return getHostUnifiedMemoryInfo(deviceMemoryInfo, hostInfo);
 #else

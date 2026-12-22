@@ -43,7 +43,9 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 #include <vector>
 
 using namespace M;
@@ -368,8 +370,8 @@ static std::string apiVersionToString(int apiVersion) {
 }
 
 ErrorOrSuccess CUDADevice::isCompatible() const {
-#if !MODULAR_LINUX
-  return Error("NVIDIA GPUs are only supported on Linux based systems.");
+#if !MODULAR_LINUX && !MODULAR_WINDOWS
+  return Error("NVIDIA GPUs are only supported on Linux and Windows systems.");
 #endif
 
   // When MODULAR_NVPTX_COMPILER_PATH is set, the user is explicitly opting
@@ -877,7 +879,7 @@ ErrorOr<Device::MemInfo> CUDADevice::getMemoryInfo() const {
   CUDA_WITH_DEV_ERR(*this);
   CUDA_CHECK_ERR(driver_.cuMemGetInfo_v2(&freeBytes, &memInfo.total));
   memInfo.free = freeBytes;
-#if MODULAR_LINUX
+#if MODULAR_LINUX || MODULAR_WINDOWS
   DEFINE_OR_RETURN_ERROR(bool, unified, isHostUnified());
   if (unified)
     return getHostUnifiedMemoryInfo(memInfo);
@@ -1017,7 +1019,7 @@ ErrorOr<CUDADevice &> CUDADevice::get(int id) {
       memInfo.free = freeBytes;
     }
 
-#if MODULAR_LINUX
+#if MODULAR_LINUX || MODULAR_WINDOWS
     int integrated = 0;
     CUDA_CHECK_ERR(driver.cuDeviceGetAttribute(
         &integrated, CUdevice_attribute::INTEGRATED, cuDevice));

@@ -2118,14 +2118,18 @@ modular_shared_library(
     ),
     hdrs = glob(["lib/MojoLLDB/**/*.h"]),
     dynamic_deps = [
-        "@llvm-project//clang:clangBasic",
         "@llvm-project//lldb:lldb24.0.0git",
-        "@llvm-project//llvm:LLVM",
         "//AsyncRT:RuntimeGlobals",
         "//MLRT:Driver/Compilation",
         "//Support:Globals",
-        "//bazel/internal:MLIR",
-    ],
+    ] + select({
+        "@llvm-project//llvm:link_llvm_dylib_enabled": [
+            "@llvm-project//clang:clangBasic",
+            "@llvm-project//llvm:LLVM",
+            "//bazel/internal:MLIR",
+        ],
+        "//conditions:default": [],
+    }),
     exports_filter = [
         "@@+http_archive+crashpad//:__subpackages__",
         "@@curl+//:__subpackages__",

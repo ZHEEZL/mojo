@@ -16,6 +16,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "VirtualDeviceContext.h"
+#include "MLRT/Driver/DeviceContext/DeviceGraphBuilder.h"
 
 #include "MLRT/Driver/DeviceContext/ErrorMacros.h"
 #include "Support/Buffer.h"

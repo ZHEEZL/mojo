@@ -82,7 +82,7 @@ CUDACompilationDevice::create(StringRef targetArch) {
 }
 
 ErrorOr<int> CUDACompilationDevice::getApiVersion() const {
-#if MODULAR_LINUX
+#if MODULAR_LINUX || MODULAR_WINDOWS || MODULAR_WINDOWS
   ErrorOr<const CUDACompilationDriver &> errOrDriver =
       CUDACompilationDriver::get();
   if (errOrDriver.isError()) {
@@ -135,7 +135,7 @@ ErrorOr<const char *> CUDACompilationDevice::getArchName() const {
   return targetArch().c_str();
 }
 
-#if MODULAR_LINUX
+#if MODULAR_LINUX || MODULAR_WINDOWS
 // Compile PTX to CUBIN by invoking an external ptxas binary.
 // This is used when MODULAR_NVPTX_COMPILER_PATH is set, allowing users on
 // older NVIDIA drivers or hardware to bypass our bundled libnvptxcompiler.
@@ -222,13 +222,13 @@ compilePTXToCUBINViaPTXAS(StringRef ptxasCompilerPath, StringRef ptx,
 
   return M::Buffer::get((*cubinBuf)->getBuffer());
 }
-#endif // MODULAR_LINUX
+#endif // MODULAR_LINUX || MODULAR_WINDOWS
 
 ErrorOr<M::BufferRef>
 CUDACompilationDevice::compileFunction(StringRef ptx, StringRef debugLevel,
                                        int32_t optimizationLevel,
                                        StringRef targetAccelerator) const {
-#if MODULAR_LINUX
+#if MODULAR_LINUX || MODULAR_WINDOWS
   // Use targetAccelerator if provided, otherwise use this device's target arch
   StringRef gpuName =
       targetAccelerator.empty() ? targetArch() : targetAccelerator;
@@ -353,9 +353,9 @@ CUDACompilationDevice::compileFunction(StringRef ptx, StringRef debugLevel,
   driver.nvPTXCompilerDestroy(&compiler);
 
   return resultBuf;
-#else  // MODULAR_LINUX
+#else  // MODULAR_LINUX || MODULAR_WINDOWS
   return Error("NVPTX compiler not supported on this platform");
-#endif // MODULAR_LINUX
+#endif // MODULAR_LINUX || MODULAR_WINDOWS
 }
 
 } // namespace M::Driver

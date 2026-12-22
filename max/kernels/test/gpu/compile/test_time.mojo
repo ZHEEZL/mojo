@@ -28,6 +28,7 @@ comptime _GFX10_AND_EARLIER_ARCHS: List[StaticString] = [
     "gfx942",  # CDNA3
     "gfx950",  # CDNA4
     "gfx1033",  # RDNA2
+    "gfx1036",  # RDNA2
 ]
 comptime _GFX11_AND_LATER_ARCHS: List[StaticString] = [
     "gfx1100",  # RDNA3
