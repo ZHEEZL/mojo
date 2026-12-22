@@ -41,6 +41,12 @@ from ._syscall import cap_io_length, check
 from .error import IOError
 
 
+def _windows_ignore_invalid_param(
+    expr: Int, fn_name: Int, file: Int, line: UInt32, reserved: UInt
+) abi(.c) -> None:
+    pass
+
+
 struct RawFileDescriptor(
     TrivialRegisterPassable, UnsafeSingleNicheable, Writer
 ):
@@ -225,8 +231,26 @@ struct RawFileDescriptor(
         comptime if is_gpu():
             return False
         elif CompilationTarget.is_windows():
-            return external_call["_isatty", c_int](self._value) != 0
-        return external_call["isatty", c_int](self._value) != 0
+            if self._value < 0:
+                return False
+            # UCRT invokes the invalid-parameter handler (0xC0000409) when
+            # _isatty is called with an out-of-range descriptor such as 9999.
+            comptime Handler = (
+                def(Int, Int, Int, UInt32, UInt) thin abi(.c) -> None
+            )
+            var h: Handler = _windows_ignore_invalid_param
+            var h_addr = Pointer(to=h).unsafe_bitcast[Int]()[]
+            var prev = external_call[
+                "_set_thread_local_invalid_parameter_handler", Int
+            ](h_addr)
+            var result = external_call["_isatty", c_int](self._value) != 0
+            _ = external_call[
+                "_set_thread_local_invalid_parameter_handler", Int
+            ](prev)
+            _ = h
+            return result
+        else:
+            return external_call["isatty", c_int](self._value) != 0
 
     def close(self) raises IOError:
         """Closes the file descriptor.

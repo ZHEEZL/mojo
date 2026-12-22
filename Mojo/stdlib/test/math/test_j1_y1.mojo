@@ -13,6 +13,7 @@
 
 from std.math import frexp, inf, isinf, isnan, j1, ldexp, nan, sqrt, y1
 from std.math.math import _call_libm
+from std.sys import CompilationTarget
 from std.testing import TestSuite, assert_equal, assert_true
 from std.utils.numerics import FPUtils
 
@@ -86,10 +87,10 @@ def _check[dtype: DType, is_y1: Bool]() raises where dtype.is_floating_point():
         var want64: Float64
         comptime if is_y1:
             got = y1(x)
-            want64 = _call_libm["y1"](xr)
+            want64 = _call_libm["_y1" if CompilationTarget.is_windows() else "y1"](xr)
         else:
             got = j1(x)
-            want64 = _call_libm["j1"](xr)
+            want64 = _call_libm["_j1" if CompilationTarget.is_windows() else "j1"](xr)
         var want = Scalar[dtype](want64)
         if isnan(want):
             assert_true(isnan(got))
@@ -172,9 +173,15 @@ def _check_lanes[
     for i in range(4):
         var xr = x[i].cast[.float64]()
         # j1 deliberately uses +0 at either infinity, unlike some libms.
-        var want_j = Float64(0.0) if isinf(xr) else _call_libm["j1"](xr)
+        var want_j = Float64(0.0) if isinf(xr) else _call_libm[
+            "_j1" if CompilationTarget.is_windows() else "j1"
+        ](xr)
+        # UCRT _y1(+inf) returns NaN instead of +0.0.
+        var want_y = Float64(0.0) if (
+            CompilationTarget.is_windows() and isinf(xr) and xr > 0
+        ) else _call_libm["_y1" if CompilationTarget.is_windows() else "y1"](xr)
         _check_vector_reference(j[i], want_j, x[i])
-        _check_vector_reference(y[i], _call_libm["y1"](xr), x[i])
+        _check_vector_reference(y[i], want_y, x[i])
 
 
 def _check_vectors[dtype: DType]() raises where dtype.is_floating_point():

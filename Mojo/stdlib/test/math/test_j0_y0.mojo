@@ -13,6 +13,7 @@
 
 from std.math import frexp, inf, isinf, isnan, j0, ldexp, nan, sqrt, y0
 from std.math.math import _call_libm
+from std.sys import CompilationTarget
 from std.testing import assert_true, TestSuite
 from std.utils.numerics import FPUtils
 
@@ -100,10 +101,10 @@ def _check[dtype: DType, is_y0: Bool]() raises where dtype.is_floating_point():
         var want: Float64
         comptime if is_y0:
             got = y0(x).cast[.float64]()
-            want = _call_libm["y0"](xr)
+            want = _call_libm["_y0" if CompilationTarget.is_windows() else "y0"](xr)
         else:
             got = j0(x).cast[.float64]()
-            want = _call_libm["j0"](xr)
+            want = _call_libm["_j0" if CompilationTarget.is_windows() else "j0"](xr)
         if isnan(want) or isinf(want):
             assert_true(
                 (isnan(want) and isnan(got)) or got == want,

@@ -13,9 +13,10 @@
 """Provides `ZeroedMmap`, a large zero-filled buffer that costs memory only
 for the pages a test touches."""
 
-from std.ffi import _null, c_size_t, get_errno
+from std.ffi import _null, c_size_t, external_call
 from std.io import IOError
 from std.memory import MutOpaquePointer
+from std.sys import CompilationTarget
 from std.sys._libc import (
     MAP_ANONYMOUS,
     MAP_PRIVATE,
@@ -24,6 +25,12 @@ from std.sys._libc import (
     mmap,
     munmap,
 )
+
+comptime _MEM_COMMIT = UInt32(0x1000)
+comptime _MEM_RESERVE = UInt32(0x2000)
+comptime _MEM_RELEASE = UInt32(0x8000)
+comptime _PAGE_READONLY = UInt32(0x02)
+comptime _PAGE_READWRITE = UInt32(0x04)
 
 
 struct ZeroedMmap[*, mut: Bool = False]:
@@ -50,25 +57,48 @@ struct ZeroedMmap[*, mut: Bool = False]:
         Raises:
             An error if `length` is negative or `mmap` fails.
         """
-        var protection_flags = PROT_READ
-        if Self.mut:
-            protection_flags |= PROT_WRITE
-        var ptr = mmap(
-            _null[NoneType],
-            length.try_cast[c_size_t.dtype](),
-            protection_flags,
-            MAP_PRIVATE | MAP_ANONYMOUS,
-            -1,
-            0,
-        )
-        if Int(ptr) == -1:
-            raise IOError.last_os_error("mmap")
-        self._ptr = ptr
-        self._length = length
+        comptime if CompilationTarget.is_windows():
+            if length < 0:
+                raise Error("ZeroedMmap length must be non-negative")
+            var protect = _PAGE_READWRITE if Self.mut else _PAGE_READONLY
+            var ptr = external_call[
+                "VirtualAlloc", MutOpaquePointer[MutUntrackedOrigin]
+            ](
+                _null[NoneType],
+                length.try_cast[c_size_t.dtype](),
+                _MEM_COMMIT | _MEM_RESERVE,
+                protect,
+            )
+            if Int(ptr) == 0:
+                var err = external_call["GetLastError", UInt32]()
+                raise Error("VirtualAlloc failed with error code ", err)
+            self._ptr = ptr
+            self._length = length
+        else:
+            var protection_flags = PROT_READ
+            if Self.mut:
+                protection_flags |= PROT_WRITE
+            var ptr = mmap(
+                _null[NoneType],
+                length.try_cast[c_size_t.dtype](),
+                protection_flags,
+                MAP_PRIVATE | MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+            if Int(ptr) == -1:
+                raise IOError.last_os_error("mmap")
+            self._ptr = ptr
+            self._length = length
 
     def __deinit__(deinit self):
         """Unmaps the memory."""
-        _ = munmap(self._ptr, c_size_t(self._length))
+        comptime if CompilationTarget.is_windows():
+            _ = external_call["VirtualFree", Int32](
+                self._ptr, c_size_t(0), _MEM_RELEASE
+            )
+        else:
+            _ = munmap(self._ptr, c_size_t(self._length))
 
     # Without this, a call through a mutable `ref self` counts as a write to
     # the mapping and invalidates the spans already formed from it. This is

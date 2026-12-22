@@ -13,6 +13,7 @@
 
 from std.math import inf, isnan, log10, nan, nextafter
 from std.math.math import _call_libm
+from std.sys.info import CompilationTarget
 from std.memory import bitcast
 from std.testing import assert_equal, assert_true, TestSuite
 from std.utils.numerics import max_finite
@@ -62,6 +63,11 @@ def test_log10_float64() raises:
     for x in log10_f64_inputs():
         var expected = _call_libm["log10"](x)
         var got = log10(x)
+        comptime if CompilationTarget.is_windows():
+            # UCRT returns a negative indefinite NaN for domain errors.
+            if x < 0:
+                assert_true(isnan(got) and isnan(expected))
+                continue
         var d = ulp_diff(got, expected)
         assert_true(
             d <= max_ulp_log10,
@@ -84,6 +90,11 @@ def test_log10_float32() raises:
     for x in log10_f32_inputs():
         var expected = _call_libm["log10"](x.cast[.float64]()).cast[.float32]()
         var got = log10(x)
+        comptime if CompilationTarget.is_windows():
+            # UCRT returns a negative indefinite NaN for domain errors.
+            if x < 0:
+                assert_true(isnan(got) and isnan(expected))
+                continue
         var d = ulp_diff(got, expected)
         assert_true(
             d <= 1,

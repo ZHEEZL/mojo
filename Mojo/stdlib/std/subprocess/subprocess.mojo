@@ -18,10 +18,10 @@ process creation, output capture, and resource cleanup automatically.
 """
 
 import std.sys._libc as libc
-from std.ffi import external_call
+from std.ffi import c_char, c_size_t, external_call
 from std.memory.pointer import unsafe_cast
+from std.sys import CompilationTarget
 from std.sys._libc import FilePtr, pclose, popen
-from std.ffi import c_char
 
 from std.collections import Span
 
@@ -64,26 +64,43 @@ struct _POpenHandle:
             * There is an IO error reading from the subprocess.
             * The data written by the subprocess is not valid UTF-8.
         """
-        var len: Int = 0
-        var line = Optional[Pointer[c_char, MutUntrackedOrigin]]()
-        var res = String()
-
-        while True:
-            var read = external_call["getline", Int](
-                Pointer(to=line), Pointer(to=len), self._handle
-            )
-            if read == -1:
-                break
-
-            # Note: This will raise if the subprocess yields non-UTF-8 bytes.
-            res += StringSpan(
-                from_utf8=Span(
-                    unsafe_ptr=line.value().unsafe_bitcast[Byte](), length=read
+        comptime if CompilationTarget.is_windows():
+            var bytes = List[Byte]()
+            var chunk = List[Byte](length=4096, fill=0)
+            while True:
+                var got = external_call["fread", c_size_t](
+                    chunk.unsafe_ptr(),
+                    c_size_t(1),
+                    c_size_t(4096),
+                    self._handle,
                 )
-            )
+                if got == 0:
+                    break
+                bytes.extend(Span(chunk)[: Int(got)])
+            var res = String(from_utf8=Span(bytes))
+            return String(res.rstrip())
+        else:
+            var len: Int = 0
+            var line = Optional[Pointer[c_char, MutUntrackedOrigin]]()
+            var res = String()
 
-        libc.free(unsafe_cast[Type=NoneType](line))
-        return String(res.rstrip())
+            while True:
+                var read = external_call["getline", Int](
+                    Pointer(to=line), Pointer(to=len), self._handle
+                )
+                if read == -1:
+                    break
+
+                # Note: This will raise if the subprocess yields non-UTF-8 bytes.
+                res += StringSpan(
+                    from_utf8=Span(
+                        unsafe_ptr=line.value().unsafe_bitcast[Byte](),
+                        length=read,
+                    )
+                )
+
+            libc.free(unsafe_cast[Type=NoneType](line))
+            return String(res.rstrip())
 
 
 def run(cmd: String) raises -> String:

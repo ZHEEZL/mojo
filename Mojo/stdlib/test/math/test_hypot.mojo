@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.math import hypot, inf, isinf, isnan, nan
-from std.sys import argv
+from std.sys import CompilationTarget, argv
 from std.testing import TestSuite, assert_equal, assert_raises, assert_true
 from std.utils.numerics import FPUtils, FlushDenormals, max_finite
 
@@ -105,7 +105,10 @@ def _run[dtype: DType]() raises where dtype.is_floating_point():
             for j in range(width):
                 var x = xv[j]
                 var y = yv[j]
-                var expected = libm_call_binary["hypotf", "hypot"](x, y)
+                var expected = libm_call_binary[
+                    "_hypotf" if CompilationTarget.is_windows() else "hypotf",
+                    "hypot",
+                ](x, y)
                 worst = max(worst, _check[max_ulp](got[j], expected))
     print(t"hypot {dtype} max ulp: {worst}")
 
@@ -245,7 +248,10 @@ def _test_near_overflow[dtype: DType]() raises where dtype.is_floating_point():
             var x = Scalar[dtype](from_bits=base + I(dx))
             var y = Scalar[dtype](from_bits=base + I(dy))
             var got = hypot(SIMD[dtype, width](x), SIMD[dtype, width](y))
-            var expected = libm_call_binary["hypotf", "hypot"](x, y)
+            var expected = libm_call_binary[
+                "_hypotf" if CompilationTarget.is_windows() else "hypotf",
+                "hypot",
+            ](x, y)
             for j in range(width):
                 # Near the overflow threshold the kernel and libm may each
                 # round to max_finite or inf, or differ by an ulp below

@@ -32,7 +32,7 @@ import std.os
 from std.io import IOError
 import std.format._utils as fmt
 from std.os import PathLike, listdir, stat_result
-from std.ffi import c_char, external_call
+from std.ffi import _windows_wide_to_utf8, c_char, external_call
 from std.io import IOError
 from std.sys import CompilationTarget
 from std.utils._nicheable import _FieldNicheable
@@ -67,19 +67,32 @@ def cwd() raises -> Path:
     print(string_path)
     ```
     """
-    comptime MAX_CWD_BUFFER_SIZE = 1024
-    var buf = Array[c_char, MAX_CWD_BUFFER_SIZE](uninitialized=True)
+    comptime if CompilationTarget.is_windows():
+        var capacity = UInt32(260)
+        while True:
+            var buf = List[UInt16](length=Int(capacity), fill=0)
+            var written = external_call["GetCurrentDirectoryW", UInt32](
+                capacity, buf.unsafe_ptr()
+            )
+            if written == 0:
+                raise Error("unable to query the current directory")
+            if written < capacity:
+                return Path(_windows_wide_to_utf8(buf.unsafe_ptr(), Int(written)))
+            capacity = written + 1
+    else:
+        comptime MAX_CWD_BUFFER_SIZE = 1024
+        var buf = Array[c_char, MAX_CWD_BUFFER_SIZE](uninitialized=True)
 
-    var ptr = buf.ptr()
-    var res = external_call[
-        "getcwd", Optional[Pointer[c_char, origin_of(buf)]]
-    ](ptr, Int(MAX_CWD_BUFFER_SIZE))
+        var ptr = buf.ptr()
+        var res = external_call[
+            "getcwd", Optional[Pointer[c_char, origin_of(buf)]]
+        ](ptr, Int(MAX_CWD_BUFFER_SIZE))
 
-    # If we get a nullptr, then we raise an error.
-    if not res:
-        raise Error("unable to query the current directory")
+        # If we get a nullptr, then we raise an error.
+        if not res:
+            raise Error("unable to query the current directory")
 
-    return String(unsafe_from_utf8_ptr=ptr)
+        return String(unsafe_from_utf8_ptr=ptr)
 
 
 @inline(.always)
@@ -385,6 +398,8 @@ struct Path(
         """
         comptime if CompilationTarget.is_linux() or CompilationTarget.is_macos():
             return Path("/dev/null")
+        elif CompilationTarget.is_windows():
+            return Path("NUL")
         else:
             CompilationTarget.unsupported_target_error[
                 operation="Path.devnull"

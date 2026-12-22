@@ -13,6 +13,7 @@
 
 from std.math import frexp, ldexp
 from std.ffi import external_call
+from std.sys.info import CompilationTarget
 
 from std.testing import TestSuite
 from std.testing import assert_almost_equal, assert_equal
@@ -50,7 +51,13 @@ def ldexp_libm[
     var res = SIMD[dtype, simd_width]()
 
     for i in range(simd_width):
-        res[i] = external_call["ldexpf", Scalar[dtype]](arg, e)
+        comptime if CompilationTarget.is_windows():
+            # UCRT exports ldexp. MSVC supplies ldexpf as an inline wrapper.
+            res[i] = external_call["ldexp", Float64](
+                Float64(arg[i]), e[i]
+            ).cast[dtype]()
+        else:
+            res[i] = external_call["ldexpf", Scalar[dtype]](arg[i], e[i])
     return res
 
 

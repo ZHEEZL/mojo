@@ -29,6 +29,7 @@ from std.ffi import (
 )
 from std.memory.pointer import unsafe_cast
 from std.sys import (
+    CompilationTarget,
     is_gpu,
     stdin,
     stdout,
@@ -181,33 +182,49 @@ struct _FDOpen[mode: StaticString = "a"](Movable):
             raise Error(t"delimiter must be an ASCII byte, got {delimiter}")
         if not self.handle:
             raise Error("stream is not open")
-        # getdelim will allocate the buffer using malloc().
-        var buffer = Optional[Pointer[UInt8, MutUntrackedOrigin]]()
-        var n = c_size_t(0)
-        # ssize_t getdelim(char **restrict lineptr, size_t *restrict n,
-        #                  int delimiter, FILE *restrict stream);
-        var bytes_read = external_call["getdelim", c_ssize_t](
-            Pointer(to=buffer),
-            Pointer(to=n),
-            c_int(delimiter),
-            self.handle,
-        )
-        # Per man getdelim(3), getdelim will return -1 if an error occurs
-        # (or the user sends EOF without providing any input). We must
-        # raise an error in this case because otherwise, String() will crash mojo
-        # if the user sends EOF with no input.
-        if bytes_read == -1:
+        comptime if CompilationTarget.is_windows():
+            var bytes = List[Byte]()
+            var target = Int32(delimiter)
+            var got_any = False
+            while True:
+                var ch = external_call["fgetc", c_int](self.handle)
+                if ch == -1:
+                    break
+                got_any = True
+                if ch == target:
+                    break
+                bytes.append(Byte(ch))
+            if not got_any:
+                raise Error("EOF")
+            return String(unsafe_from_utf8=Span(bytes))
+        else:
+            # getdelim will allocate the buffer using malloc().
+            var buffer = Optional[Pointer[UInt8, MutUntrackedOrigin]]()
+            var n = c_size_t(0)
+            # ssize_t getdelim(char **restrict lineptr, size_t *restrict n,
+            #                  int delimiter, FILE *restrict stream);
+            var bytes_read = external_call["getdelim", c_ssize_t](
+                Pointer(to=buffer),
+                Pointer(to=n),
+                c_int(delimiter),
+                self.handle,
+            )
+            # Per man getdelim(3), getdelim will return -1 if an error occurs
+            # (or the user sends EOF without providing any input). We must
+            # raise an error in this case because otherwise, String() will crash mojo
+            # if the user sends EOF with no input.
+            if bytes_read == -1:
+                libc.free(unsafe_cast[Type=NoneType](buffer))
+                # TODO: check errno to ensure we haven't encountered EINVAL or ENOMEM instead
+                raise Error("EOF")
+            var line = Span(unsafe_ptr=buffer.unsafe_value(), length=bytes_read)
+            # At EOF `getdelim` returns the last line without a delimiter.
+            if line[len(line) - 1] == delimiter:
+                line = line[: len(line) - 1]
+            var s = String(unsafe_from_utf8=line)
+            # Explicitly free the buffer using free() instead of the Mojo allocator.
             libc.free(unsafe_cast[Type=NoneType](buffer))
-            # TODO: check errno to ensure we haven't encountered EINVAL or ENOMEM instead
-            raise Error("EOF")
-        var line = Span(unsafe_ptr=buffer.unsafe_value(), length=bytes_read)
-        # At EOF `getdelim` returns the last line without a delimiter.
-        if line[len(line) - 1] == delimiter:
-            line = line[: len(line) - 1]
-        var s = String(unsafe_from_utf8=line)
-        # Explicitly free the buffer using free() instead of the Mojo allocator.
-        libc.free(unsafe_cast[Type=NoneType](buffer))
-        return s^
+            return s^
 
 
 # ===----------------------------------------------------------------------=== #

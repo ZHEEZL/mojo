@@ -25,7 +25,14 @@ from std.collections import Array, List
 from std.collections.string.string_span import _unsafe_strlen
 from std.format.tstring import TString
 from std.io import IOError, RawFileDescriptor
-from std.ffi import _windows_utf8_to_wide, c_char, c_int, external_call
+from std.ffi import (
+    ErrNo,
+    _windows_utf8_to_wide,
+    _windows_wide_to_utf8,
+    c_char,
+    c_int,
+    external_call,
+)
 from std.reflection import SourceLocation, call_location
 from std._gpu import thread_idx, block_idx
 from std.memory import OpaquePointer
@@ -34,6 +41,21 @@ from std.testing._ffi import CStruct
 
 from .path import isdir, split, exists
 from .pathlike import PathLike as stdPathLike
+
+
+def _windows_last_io_error(
+    operation: StaticString, code: UInt32 = 0
+) -> IOError:
+    var err = code if code != 0 else external_call["GetLastError", UInt32]()
+    if err == 2 or err == 3:  # ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND
+        return IOError(errno=ErrNo.ENOENT, operation=operation)
+    if err == 5:  # ERROR_ACCESS_DENIED
+        return IOError(errno=ErrNo.EACCES, operation=operation)
+    if err == 80 or err == 183:  # ERROR_FILE_EXISTS / ERROR_ALREADY_EXISTS
+        return IOError(errno=ErrNo.EEXIST, operation=operation)
+    if err == 267:  # ERROR_DIRECTORY
+        return IOError(errno=ErrNo.ENOTDIR, operation=operation)
+    return IOError(errno=ErrNo(Int(err)), operation=operation)
 
 
 def _windows_path(
@@ -120,7 +142,10 @@ comptime _readdir_symbol = (
 struct _DirHandle:
     """Handle to an open directory descriptor opened via opendir."""
 
-    var _handle: OpaquePointer[MutUntrackedOrigin]
+    var _handle: Optional[OpaquePointer[MutUntrackedOrigin]]
+    var _win_handle: Int
+    var _win_data: List[UInt16]
+    var _win_has_first: Bool
 
     def __init__(out self, var path: String) raises IOError:
         """Constructs the _DirHandle using the path provided.
@@ -128,28 +153,75 @@ struct _DirHandle:
         Args:
           path: The path to open.
         """
-        guard case .some(handle) = external_call[
-            _opendir_symbol,
-            Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]],
-        ](path.as_c_string_span()) else:
-            raise IOError.last_os_error("opendir")._with_subject(.path(path))
-        self._handle = handle
+        comptime if CompilationTarget.is_windows():
+            var pattern = path
+            if not pattern.endswith("/") and not pattern.endswith("\\"):
+                pattern += "\\"
+            pattern += "*"
+            var wide = _windows_path(pattern^, "listdir")
+            # WIN32_FIND_DATAW is 592 bytes (296 UInt16 elements).
+            var data = List[UInt16](length=296, fill=0)
+            var h = external_call["FindFirstFileW", Int](
+                wide.unsafe_ptr(), data.unsafe_ptr()
+            )
+            if h == -1:
+                raise _windows_last_io_error("FindFirstFileW")._with_subject(
+                    .path(path)
+                )
+            self._handle = None
+            self._win_handle = h
+            self._win_data = data^
+            self._win_has_first = True
+        else:
+            guard case .some(handle) = external_call[
+                _opendir_symbol,
+                Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]],
+            ](path.as_c_string_span()) else:
+                raise IOError.last_os_error("opendir")._with_subject(
+                    .path(path)
+                )
+            self._handle = handle
+            self._win_handle = -1
+            self._win_data = List[UInt16]()
+            self._win_has_first = False
 
     def __deinit__(deinit self):
-        """Closes the handle opened via popen."""
-        _ = external_call["closedir", Int32](self._handle)
+        """Closes the handle opened via opendir or FindFirstFileW."""
+        comptime if CompilationTarget.is_windows():
+            if self._win_handle != -1:
+                _ = external_call["FindClose", Int32](self._win_handle)
+        else:
+            _ = external_call["closedir", Int32](self._handle.unsafe_value())
 
-    def list(self) -> List[String]:
-        """Reads all the data from the handle.
-
-        Returns:
-          A string containing the output of running the command.
-        """
-
-        comptime if CompilationTarget.is_linux():
+    def list(mut self) -> List[String]:
+        """Reads all directory entries excluding `.` and `..`."""
+        comptime if CompilationTarget.is_windows():
+            return self._list_windows()
+        elif CompilationTarget.is_linux():
             return self._list_linux()
         else:
             return self._list_macos()
+
+    def _list_windows(mut self) -> List[String]:
+        var res = List[String]()
+        var has_entry = self._win_has_first
+        self._win_has_first = False
+        while has_entry:
+            # cFileName[260] starts at byte offset 44 (UInt16 index 22).
+            var name_ptr = self._win_data.unsafe_ptr().unsafe_offset(22)
+            var length = 0
+            while length < 260 and name_ptr.unsafe_offset(length)[] != 0:
+                length += 1
+            var name = _windows_wide_to_utf8(name_ptr, length)
+            if name != "." and name != "..":
+                res.append(name^)
+            has_entry = (
+                external_call["FindNextFileW", Int32](
+                    self._win_handle, self._win_data.unsafe_ptr()
+                )
+                != 0
+            )
+        return res^
 
     def _list_linux(self) -> List[String]:
         """Reads all the data from the handle.
@@ -410,6 +482,22 @@ def remove[PathLike: stdPathLike](path: PathLike) raises IOError:
     comptime if CompilationTarget.is_windows():
         var wide = _windows_path(fspath, "unlink")
         error = external_call["_wunlink", Int32](wide.unsafe_ptr())
+        if error != 0:
+            # Windows requires RemoveDirectoryW to unlink a directory symlink.
+            var attrs = external_call["GetFileAttributesW", UInt32](
+                wide.unsafe_ptr()
+            )
+            if (
+                attrs != UInt32.max
+                and (attrs & UInt32(0x410)) == UInt32(0x410)
+            ):
+                if external_call["RemoveDirectoryW", Int32](
+                    wide.unsafe_ptr()
+                ) != 0:
+                    return
+                raise _windows_last_io_error("unlink")._with_subject(
+                    .path(fspath)
+                )
     else:
         error = external_call["unlink", Int32](fspath.as_c_string_span())
 
@@ -463,17 +551,41 @@ def symlink[
     var target_fspath = target.__fspath__()
     var linkpath_fspath = linkpath.__fspath__()
 
-    var error = external_call["symlink", c_int](
-        target_fspath.as_c_string_span(),
-        linkpath_fspath.as_c_string_span(),
-    )
-
-    if error != 0:
-        # TODO(MSTDL-3436): Include `target` once `IOError` can carry two
-        # paths.
-        raise IOError.last_os_error("symlink")._with_subject(
-            .path(linkpath_fspath)
+    comptime if CompilationTarget.is_windows():
+        var target_wide = _windows_path(target_fspath, "symlink")
+        var link_wide = _windows_path(linkpath_fspath, "symlink")
+        var flags = UInt32(0x2)  # SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
+        var attrs = external_call["GetFileAttributesW", UInt32](
+            target_wide.unsafe_ptr()
         )
+        if attrs == UInt32.max:
+            # Resolve relative targets against the link's parent directory.
+            var parent, _ = split(linkpath_fspath)
+            if parent:
+                var rel_target = parent + "\\" + target_fspath
+                if isdir(rel_target):
+                    flags |= UInt32(0x1)
+        elif (attrs & UInt32(0x10)) != 0:
+            flags |= UInt32(0x1)  # SYMBOLIC_LINK_FLAG_DIRECTORY
+        var ok = external_call["CreateSymbolicLinkW", UInt8](
+            link_wide.unsafe_ptr(), target_wide.unsafe_ptr(), flags
+        )
+        if ok == 0:
+            raise _windows_last_io_error("symlink")._with_subject(
+                .path(linkpath_fspath)
+            )
+    else:
+        var error = external_call["symlink", c_int](
+            target_fspath.as_c_string_span(),
+            linkpath_fspath.as_c_string_span(),
+        )
+
+        if error != 0:
+            # TODO(MSTDL-3436): Include `target` once `IOError` can carry two
+            # paths.
+            raise IOError.last_os_error("symlink")._with_subject(
+                .path(linkpath_fspath)
+            )
 
 
 # ===----------------------------------------------------------------------=== #
@@ -500,15 +612,28 @@ def link[
     var oldpath_fspath = oldpath.__fspath__()
     var newpath_fspath = newpath.__fspath__()
 
-    var error = external_call["link", Int32](
-        oldpath_fspath.as_c_string_span(),
-        newpath_fspath.as_c_string_span(),
-    )
+    comptime if CompilationTarget.is_windows():
+        var old_wide = _windows_path(oldpath_fspath, "link")
+        var new_wide = _windows_path(newpath_fspath, "link")
+        var ok = external_call["CreateHardLinkW", Int32](
+            new_wide.unsafe_ptr(), old_wide.unsafe_ptr(), UInt(0)
+        )
+        if ok == 0:
+            raise _windows_last_io_error("link")._with_subject(
+                .path(newpath_fspath)
+            )
+    else:
+        var error = external_call["link", Int32](
+            oldpath_fspath.as_c_string_span(),
+            newpath_fspath.as_c_string_span(),
+        )
 
-    if error != 0:
-        # TODO(MSTDL-3436): Include `oldpath` once `IOError` can carry two
-        # paths.
-        raise IOError.last_os_error("link")._with_subject(.path(newpath_fspath))
+        if error != 0:
+            # TODO(MSTDL-3436): Include `oldpath` once `IOError` can carry two
+            # paths.
+            raise IOError.last_os_error("link")._with_subject(
+                .path(newpath_fspath)
+            )
 
 
 # ===----------------------------------------------------------------------=== #
@@ -699,6 +824,11 @@ def chdir[PathLike: stdPathLike](path: PathLike) raises IOError:
         If the operation fails.
     """
     var fspath = path.__fspath__()
-    var error = external_call["chdir", Int32](fspath.as_c_string_span())
+    var error: Int32
+    comptime if CompilationTarget.is_windows():
+        var wide = _windows_path(fspath, "chdir")
+        error = external_call["_wchdir", Int32](wide.unsafe_ptr())
+    else:
+        error = external_call["chdir", Int32](fspath.as_c_string_span())
     if error != 0:
         raise IOError.last_os_error("chdir")._with_subject(.path(fspath))

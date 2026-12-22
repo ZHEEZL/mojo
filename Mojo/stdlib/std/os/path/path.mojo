@@ -23,7 +23,7 @@ from std.os.path import isdir
 from std.collections.string.string_span import _unsafe_strlen
 from std.pwd import getpwuid, getpwnam
 from std.stat import S_IFDIR, S_IFLNK, S_IFREG, S_ISDIR, S_ISLNK, S_ISREG
-from std.ffi import MAX_PATH, c_char, external_call, get_errno
+from std.ffi import MAX_PATH, _windows_wide_to_utf8, c_char, external_call, get_errno
 from std.sys import CompilationTarget
 from std.sys._libc import realpath as libc_realpath
 
@@ -111,22 +111,36 @@ def _get_lstat_st_mode(var path: String) raises -> Int:
 
 
 def _user_home_path(path: String) -> String:
-    var user_end = path.find(sep, 1).or_else(path.byte_length())
-    # Special POSIX syntax for ~[user-name]/path
-    if path.byte_length() > 1 and user_end > 1:
-        try:
-            return getpwnam(String(path[byte=1:user_end])).pw_dir
-        except:
+    comptime if CompilationTarget.is_windows():
+        var user_end = path.find(sep, 1).or_else(path.byte_length())
+        if path.byte_length() > 1 and user_end > 1:
             return ""
-    else:
         var user_home = getenv("HOME")
-        # Fallback to password database if `HOME` not set
         if not user_home:
+            user_home = getenv("USERPROFILE")
+        if not user_home:
+            var drive = getenv("HOMEDRIVE")
+            var home_path = getenv("HOMEPATH")
+            if drive and home_path:
+                user_home = drive + home_path
+        return user_home
+    else:
+        var user_end = path.find(sep, 1).or_else(path.byte_length())
+        # Special POSIX syntax for ~[user-name]/path
+        if path.byte_length() > 1 and user_end > 1:
             try:
-                user_home = getpwuid(getuid()).pw_dir
+                return getpwnam(String(path[byte=1:user_end])).pw_dir
             except:
                 return ""
-        return user_home
+        else:
+            var user_home = getenv("HOME")
+            # Fallback to password database if `HOME` not set
+            if not user_home:
+                try:
+                    user_home = getpwuid(getuid()).pw_dir
+                except:
+                    return ""
+            return user_home
 
 
 def expanduser[PathLike: stdPathLike, //](path: PathLike) raises -> String:
@@ -344,24 +358,61 @@ def realpath[
     Returns:
         A String of the resolved path.
     """
-    var string = String(capacity_bytes=MAX_PATH)
-
-    # Bind the fspath result to a variable so its buffer stays alive
-    # through the libc_realpath call (avoids use-after-free).
     var fspath = path.__fspath__()
-    var returned_path_ptr = libc_realpath(
-        fspath.as_c_string_span(),
-        string.unsafe_as_bytes_mut().unsafe_ptr().unsafe_bitcast[c_char](),
-    )
-    if not returned_path_ptr:
-        raise Error("realpath failed to resolve: ", get_errno())
+    comptime if CompilationTarget.is_windows():
+        var wide = _windows_path(fspath, "realpath")
+        # FILE_FLAG_BACKUP_SEMANTICS lets CreateFileW open directories too.
+        var handle = external_call["CreateFileW", Int](
+            wide.unsafe_ptr(),
+            UInt32(0),
+            UInt32(7),
+            UInt(0),
+            UInt32(3),
+            UInt32(0x02000000),
+            UInt(0),
+        )
+        if handle == -1:
+            raise Error("realpath failed to resolve: ", fspath)
+        var capacity = UInt32(260)
+        while True:
+            var buf = List[UInt16](length=Int(capacity), fill=0)
+            var written = external_call["GetFinalPathNameByHandleW", UInt32](
+                handle, buf.unsafe_ptr(), capacity, UInt32(0)
+            )
+            if written == 0:
+                _ = external_call["CloseHandle", Int32](handle)
+                raise Error("realpath failed to resolve: ", fspath)
+            if written < capacity:
+                _ = external_call["CloseHandle", Int32](handle)
+                var resolved = _windows_wide_to_utf8(
+                    buf.unsafe_ptr(), Int(written)
+                )
+                if resolved.startswith("\\\\?\\UNC\\"):
+                    return "\\\\" + String(resolved[byte=8:])
+                if resolved.startswith("\\\\?\\"):
+                    return String(resolved[byte=4:])
+                return resolved^
+            capacity = written + 1
+    else:
+        var string = String(capacity_bytes=MAX_PATH)
 
-    # We wrote the data directly into the String buffer
-    # now we need to figure out the length
-    string._set_byte_length(Int(_unsafe_strlen(string.as_bytes().unsafe_ptr())))
-    string._set_nul_terminated()
+        # Bind the fspath result to a variable so its buffer stays alive
+        # through the libc_realpath call (avoids use-after-free).
+        var returned_path_ptr = libc_realpath(
+            fspath.as_c_string_span(),
+            string.unsafe_as_bytes_mut().unsafe_ptr().unsafe_bitcast[c_char](),
+        )
+        if not returned_path_ptr:
+            raise Error("realpath failed to resolve: ", get_errno())
 
-    return string^
+        # We wrote the data directly into the String buffer
+        # now we need to figure out the length
+        string._set_byte_length(
+            Int(_unsafe_strlen(string.as_bytes().unsafe_ptr()))
+        )
+        string._set_nul_terminated()
+
+        return string^
 
 
 # ===----------------------------------------------------------------------=== #

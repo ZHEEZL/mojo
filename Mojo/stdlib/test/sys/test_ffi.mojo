@@ -12,11 +12,20 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.os.path import realpath
-from std.ffi import ErrNo, RTLD, get_errno, set_errno
+from std.ffi import ErrNo, RTLD, c_int, external_call, get_errno, set_errno
 from std.sys.info import CompilationTarget
 
 from std.testing import assert_equal, assert_raises
 from std.testing import TestSuite
+
+comptime error_message_windows: List[Tuple[ErrNo, String]] = [
+    (ErrNo.success, "No error"),
+    (ErrNo.EPERM, "Operation not permitted"),
+    (ErrNo.ENOENT, "No such file or directory"),
+    (ErrNo.ESRCH, "No such process"),
+    (ErrNo.EINTR, "Interrupted function call"),
+    (ErrNo.EIO, "Input/output error"),
+]
 
 comptime error_message_linux: List[Tuple[ErrNo, String]] = [
     (ErrNo.success, "Success"),
@@ -283,14 +292,23 @@ def test_errno_message() raises:
         _test_errno_message[error_message_linux]()
     elif CompilationTarget.is_macos():
         _test_errno_message[error_message_macos]()
+    elif CompilationTarget.is_windows():
+        _test_errno_message[error_message_windows]()
     else:
         comptime assert False, "test not implemented for the platform"
 
 
 def test_errno() raises:
     # test it raises the correct libc error
-    with assert_raises(contains=String(ErrNo.ENOENT)):
-        _ = realpath("does/not/exist")
+    comptime if CompilationTarget.is_windows():
+        # Windows path normalization does not require the file to exist.
+        var rc = external_call["_access", c_int](
+            "does/not/exist".as_c_string_span().ptr(), c_int(0)
+        )
+        assert_equal(rc, -1)
+    else:
+        with assert_raises(contains=String(ErrNo.ENOENT)):
+            _ = realpath("does/not/exist")
 
     # Test that it sets errno correctly
     assert_equal(get_errno(), ErrNo.ENOENT)

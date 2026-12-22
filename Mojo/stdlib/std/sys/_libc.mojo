@@ -102,11 +102,15 @@ def popen(
     command: CStringSpan[_],
     type: CStringSpan[_],
 ) -> FilePtr:
+    comptime if CompilationTarget.is_windows():
+        return external_call["_popen", FilePtr](command, type)
     return external_call["popen", FilePtr](command, type)
 
 
 @inline(.always)
 def pclose(stream: FilePtr) -> c_int:
+    comptime if CompilationTarget.is_windows():
+        return external_call["_pclose", c_int](stream)
     return external_call["pclose", c_int](stream)
 
 
@@ -125,11 +129,11 @@ struct BufferMode:
     Modes for use in `setvbuf` to control buffer output.
     """
 
-    comptime buffered = 0
+    comptime buffered: c_int = 0
     """Equivalent to `_IOFBF`."""
-    comptime line_buffered = 1
+    comptime line_buffered: c_int = 0x0040 if CompilationTarget.is_windows() else 1
     """Equivalent to `_IOLBF`."""
-    comptime unbuffered = 2
+    comptime unbuffered: c_int = 0x0004 if CompilationTarget.is_windows() else 2
     """Equivalent to `_IONBF`."""
 
 

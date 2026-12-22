@@ -19,7 +19,9 @@ from std.os import stat
 ```
 """
 
+from std.ffi import external_call
 from std.io import IOError
+from std.stat import S_IFDIR, S_IFLNK, S_IFREG
 from std.sys import CompilationTarget
 from std.time.time import _CTimeSpec
 
@@ -30,6 +32,83 @@ from ._linux_x86 import _lstat as _lstat_linux_x86
 from ._linux_x86 import _stat as _stat_linux_x86
 from ._macos import _lstat as _lstat_macos
 from ._macos import _stat as _stat_macos
+from .os import _windows_last_io_error, _windows_path
+
+
+def _filetime_to_timespec(low: UInt32, high: UInt32) -> _CTimeSpec:
+    # 100-ns ticks from 1601-01-01 to 1970-01-01.
+    comptime UNIX_EPOCH_TICKS = UInt64(116444736000000000)
+    var ticks = (UInt64(high) << 32) | UInt64(low)
+    if ticks < UNIX_EPOCH_TICKS:
+        return _CTimeSpec(tv_sec=0, tv_nsec=0)
+    var rel = ticks - UNIX_EPOCH_TICKS
+    var secs = rel // 10_000_000
+    var rem = rel % 10_000_000
+    return _CTimeSpec(tv_sec=Int(secs), tv_nsec=Int(rem * 100))
+
+
+def _windows_stat(var path: String, follow: Bool) raises IOError -> stat_result:
+    var op: StaticString = "stat" if follow else "lstat"
+    var wide = _windows_path(path, op)
+    var flags = UInt32(0x02000000)  # FILE_FLAG_BACKUP_SEMANTICS
+    if not follow:
+        flags |= UInt32(0x00200000)  # FILE_FLAG_OPEN_REPARSE_POINT
+    var handle = external_call["CreateFileW", Int](
+        wide.unsafe_ptr(),
+        UInt32(0),
+        UInt32(7),
+        UInt(0),
+        UInt32(3),
+        flags,
+        UInt(0),
+    )
+    if handle == -1:
+        raise _windows_last_io_error(op)._with_subject(.path(path))
+    # BY_HANDLE_FILE_INFORMATION is 13 DWORDs (52 bytes).
+    var info = List[UInt32](length=13, fill=0)
+    var ok = external_call["GetFileInformationByHandle", Int32](
+        handle, info.unsafe_ptr()
+    )
+    var mode = S_IFREG
+    if ok != 0:
+        var attrs = info[0]
+        if not follow and (attrs & UInt32(0x400)) != 0:
+            var tag_info = List[UInt32](length=2, fill=0)
+            var tag_ok = external_call["GetFileInformationByHandleEx", Int32](
+                handle, Int32(9), tag_info.unsafe_ptr(), UInt32(8)
+            )
+            if tag_ok != 0 and tag_info[1] == UInt32(0xA000000C):
+                mode = S_IFLNK
+            elif (attrs & UInt32(0x10)) != 0:
+                mode = S_IFDIR
+        elif (attrs & UInt32(0x10)) != 0:
+            mode = S_IFDIR
+    var err = UInt32(0)
+    if ok == 0:
+        err = external_call["GetLastError", UInt32]()
+    _ = external_call["CloseHandle", Int32](handle)
+    if ok == 0:
+        raise _windows_last_io_error(op, err)._with_subject(.path(path))
+    var size = (UInt64(info[8]) << 32) | UInt64(info[9])
+    var ino = (UInt64(info[11]) << 32) | UInt64(info[12])
+    var perm = 0o755 if mode == S_IFDIR else (0o777 if mode == S_IFLNK else 0o644)
+    return stat_result(
+        st_mode=mode | perm,
+        st_ino=Int(ino),
+        st_dev=Int(info[7]),
+        st_nlink=Int(info[10]),
+        st_uid=0,
+        st_gid=0,
+        st_size=Int(size),
+        st_atimespec=_filetime_to_timespec(info[3], info[4]),
+        st_mtimespec=_filetime_to_timespec(info[5], info[6]),
+        st_ctimespec=_filetime_to_timespec(info[5], info[6]),
+        st_birthtimespec=_filetime_to_timespec(info[1], info[2]),
+        st_blocks=Int((size + 511) // 512),
+        st_blksize=4096,
+        st_rdev=0,
+        st_flags=Int(info[0]),
+    )
 
 
 # ===----------------------------------------------------------------------=== #
@@ -194,7 +273,9 @@ def stat[PathLike: stdPathLike](path: PathLike) raises IOError -> stat_result:
     """
     var fspath = path.__fspath__()
 
-    comptime if CompilationTarget.is_macos():
+    comptime if CompilationTarget.is_windows():
+        return _windows_stat(fspath^, True)
+    elif CompilationTarget.is_macos():
         return _stat_macos(fspath^)._to_stat_result()
     elif CompilationTarget.has_neon():
         return _stat_linux_arm(fspath^)._to_stat_result()
@@ -223,7 +304,9 @@ def lstat[PathLike: stdPathLike](path: PathLike) raises IOError -> stat_result:
     """
     var fspath = path.__fspath__()
 
-    comptime if CompilationTarget.is_macos():
+    comptime if CompilationTarget.is_windows():
+        return _windows_stat(fspath^, False)
+    elif CompilationTarget.is_macos():
         return _lstat_macos(fspath^)._to_stat_result()
     elif CompilationTarget.has_neon():
         return _lstat_linux_arm(fspath^)._to_stat_result()

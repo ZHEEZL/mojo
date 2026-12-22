@@ -418,6 +418,28 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
         return Self._has_feature["avx512f"]()
 
     @staticmethod
+    def has_bf16() -> Bool:
+        """Returns True if the target can convert float32 to bfloat16 with
+        the hardware instruction, otherwise returns False.
+
+        The hardware conversion (VCVTNEPS2BF16) flushes float32 subnormal
+        inputs to zero regardless of MXCSR, so a float32-to-bfloat16 cast
+        that must preserve subnormals cannot use it. LLVM's X86 target model
+        selects that instruction for AVX512-BF16, AVX-NE-CONVERT
+        (`avxneconvert`) and AVX10.1/AVX10.2 (which imply AVX512-BF16).
+
+        Returns:
+            True if the target can lower a float32-to-bfloat16 cast to
+            VCVTNEPS2BF16, False otherwise.
+        """
+        return (
+            Self._has_feature["avx512bf16"]()
+            or Self._has_feature["avxneconvert"]()
+            or Self._has_feature["avx10.1"]()
+            or Self._has_feature["avx10.2"]()
+        )
+
+    @staticmethod
     def has_intel_amx() -> Bool:
         """Returns True if the host system has Intel AMX support, otherwise returns
         False.

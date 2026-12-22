@@ -17,6 +17,7 @@ from std.memory import alloc
 from std.os import remove
 from std.pathlib import Path
 from std.sys._libc import FcntlCommands, FcntlFDFlags, fcntl
+from std.sys.info import CompilationTarget
 from std.tempfile import gettempdir
 from std.testing import TestSuite, assert_equal, assert_false, assert_true
 
@@ -67,6 +68,28 @@ def test_snprintf_mixed_variadic_args() raises:
     assert_equal(Int(written), 18)
 
 
+def _check_windows_open(no_inherit: Bool) raises:
+    # _O_CREAT | _O_EXCL | _O_WRONLY | _O_TEMPORARY. Delete on close.
+    var flags = c_int(0x100 | 0x400 | 1 | 0x40)
+    if no_inherit:
+        flags |= c_int(0x80)  # _O_NOINHERIT
+    var path = String("test_mojo_open_", external_call["_getpid", c_int]())
+    var name = path.as_c_string_span()
+    var fd = external_call["_open", c_int, num_fixed_args=2](
+        name.ptr(), flags, c_int(0o600)
+    )
+    assert_true(fd >= 0)
+    var handle = external_call["_get_osfhandle", Int](fd)
+    var info = UInt32(0)
+    var ok = external_call["GetHandleInformation", c_int](handle, Pointer(to=info))
+    var attrs = external_call["GetFileAttributesA", UInt32](name.ptr())
+    assert_equal(external_call["_close", c_int](fd), 0)
+    assert_equal(ok, 1)
+    assert_equal(Bool(info & 1), not no_inherit)
+    assert_true(attrs != UInt32.max)
+    assert_equal(attrs & 1, 0)  # _S_IWRITE clears FILE_ATTRIBUTE_READONLY
+
+
 def test_open_honors_mode_argument() raises:
     """Checks that `open()`'s variadic mode argument reaches the callee.
 
@@ -75,22 +98,25 @@ def test_open_honors_mode_argument() raises:
     be in the register the kernel reads, which used to require an `fchmod()`
     fixup afterwards.
     """
-    var path = Path(gettempdir().value()) / "test_external_call_variadic.txt"
-    try:
+    comptime if CompilationTarget.is_windows():
+        _check_windows_open(False)
+    else:
+        var path = Path(gettempdir().value()) / "test_external_call_variadic.txt"
+        try:
+            remove(path)
+        except:
+            pass
+
+        with open(path, "w") as f:
+            f.write("variadic")
+
+        var mode = std.os.stat(path).st_mode
         remove(path)
-    except:
-        pass
 
-    with open(path, "w") as f:
-        f.write("variadic")
-
-    var mode = std.os.stat(path).st_mode
-    remove(path)
-
-    # The requested 0o666 is masked by umask, so only assert the bits umask
-    # cannot clear for the owner, plus the absence of execute bits.
-    assert_equal(mode & 0o600, 0o600)
-    assert_equal(mode & 0o111, 0)
+        # The requested 0o666 is masked by umask, so only assert the bits umask
+        # cannot clear for the owner, plus the absence of execute bits.
+        assert_equal(mode & 0o600, 0o600)
+        assert_equal(mode & 0o111, 0)
 
 
 def test_fcntl_forwards_variadic_argument() raises:
@@ -100,21 +126,24 @@ def test_fcntl_forwards_variadic_argument() raises:
     callee as a reference unless the pack is loaded, so this asserts on the
     flag `fcntl()` actually applied rather than on its return value alone.
     """
-    var path = Path(gettempdir().value()) / "test_external_call_fcntl.txt"
-    try:
+    comptime if CompilationTarget.is_windows():
+        _check_windows_open(True)
+    else:
+        var path = Path(gettempdir().value()) / "test_external_call_fcntl.txt"
+        try:
+            remove(path)
+        except:
+            pass
+
+        with open(path, "w") as f:
+            var fd = f._get_raw_fd()._value
+            assert_true(
+                fcntl(fd, FcntlCommands.F_SETFD, FcntlFDFlags.FD_CLOEXEC) != -1
+            )
+            var flags = fcntl(fd, FcntlCommands.F_GETFD, 0)
+            assert_equal(flags & FcntlFDFlags.FD_CLOEXEC, FcntlFDFlags.FD_CLOEXEC)
+
         remove(path)
-    except:
-        pass
-
-    with open(path, "w") as f:
-        var fd = f._get_raw_fd()._value
-        assert_true(
-            fcntl(fd, FcntlCommands.F_SETFD, FcntlFDFlags.FD_CLOEXEC) != -1
-        )
-        var flags = fcntl(fd, FcntlCommands.F_GETFD, 0)
-        assert_equal(flags & FcntlFDFlags.FD_CLOEXEC, FcntlFDFlags.FD_CLOEXEC)
-
-    remove(path)
 
 
 def main() raises:
