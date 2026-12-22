@@ -45,9 +45,72 @@ static constexpr StringLiteral compilerRTlibName = "$compilerrt-lib";
 static constexpr StringLiteral mlirclibName = "$mlirc-lib";
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include "llvm/ExecutionEngine/Orc/Shared/WrapperFunctionUtils.h"
+#include <algorithm>
+#include <limits>
+#include <memory>
 namespace {
+llvm::Error registerCOFFSEHFrames(llvm::orc::ExecutorAddr baseAddr,
+                                  llvm::orc::ExecutorAddrRange pdataRange) {
+  uint64_t size = pdataRange.size();
+  if (size == 0)
+    return llvm::Error::success();
+  if (size % sizeof(RUNTIME_FUNCTION) != 0)
+    return llvm::make_error<llvm::StringError>(
+        "Misaligned .pdata section size for JIT SEH registration",
+        llvm::inconvertibleErrorCode());
+  auto count = size / sizeof(RUNTIME_FUNCTION);
+  if (count > std::numeric_limits<DWORD>::max())
+    return llvm::make_error<llvm::StringError>(
+        "Too many .pdata entries for RtlAddFunctionTable",
+        llvm::inconvertibleErrorCode());
+  auto *table = pdataRange.Start.toPtr<PRUNTIME_FUNCTION>();
+  if (!RtlAddFunctionTable(table, static_cast<DWORD>(count),
+                           static_cast<DWORD64>(baseAddr.getValue())))
+    return llvm::make_error<llvm::StringError>(
+        "RtlAddFunctionTable failed for JIT COFF graph",
+        llvm::inconvertibleErrorCode());
+  return llvm::Error::success();
+}
+
+llvm::Error deregisterCOFFSEHFrames(llvm::orc::ExecutorAddrRange pdataRange) {
+  if (pdataRange.empty())
+    return llvm::Error::success();
+  auto *table = pdataRange.Start.toPtr<PRUNTIME_FUNCTION>();
+  if (!RtlDeleteFunctionTable(table))
+    return llvm::make_error<llvm::StringError>(
+        "RtlDeleteFunctionTable failed for JIT COFF graph",
+        llvm::inconvertibleErrorCode());
+  return llvm::Error::success();
+}
+
+llvm::orc::shared::CWrapperFunctionBuffer
+mojoOrcRegisterSEHFrames(const char *argData, size_t argSize) {
+  using namespace llvm::orc::shared;
+  return WrapperFunction<SPSError(SPSExecutorAddr, SPSExecutorAddrRange)>::
+      handle(argData, argSize, registerCOFFSEHFrames)
+          .release();
+}
+
+llvm::orc::shared::CWrapperFunctionBuffer
+mojoOrcDeregisterSEHFrames(const char *argData, size_t argSize) {
+  using namespace llvm::orc::shared;
+  return WrapperFunction<SPSError(SPSExecutorAddrRange)>::handle(
+             argData, argSize, deregisterCOFFSEHFrames)
+      .release();
+}
+
 // A bare JITDylib has no PE header. Give each COFF graph a local image
-// base so .pdata can encode 32-bit RVAs even when allocated above 4 GiB.
+// base so .pdata can encode 32-bit RVAs even when allocated above 4 GiB,
+// and register/deregister its .pdata RUNTIME_FUNCTION table with Windows
+// unwinding via allocActions.
 class COFFImageBasePlugin final : public llvm::orc::ObjectLinkingLayer::Plugin {
 public:
   void modifyPassConfig(llvm::orc::MaterializationResponsibility &,
@@ -55,16 +118,64 @@ public:
                         llvm::jitlink::PassConfiguration &config) override {
     if (!graph.getTargetTriple().isOSBinFormatCOFF())
       return;
-    config.PostAllocationPasses.push_back([](llvm::jitlink::LinkGraph &g) {
-      auto *base = g.findExternalSymbolByName(g.intern("__ImageBase"));
-      if (base && !g.blocks().empty()) {
-        auto start = (*g.blocks().begin())->getAddress();
-        for (auto *block : g.blocks())
-          start = std::min(start, block->getAddress());
-        g.makeAbsolute(*base, start);
-      }
-      return llvm::Error::success();
-    });
+    auto baseAddr = std::make_shared<llvm::orc::ExecutorAddr>();
+    config.PostAllocationPasses.push_back(
+        [baseAddr](llvm::jitlink::LinkGraph &g) -> llvm::Error {
+          llvm::orc::ExecutorAddr start;
+          llvm::orc::ExecutorAddr maxEnd;
+          bool found = false;
+          for (auto *block : g.blocks()) {
+            if (!block->getAddress())
+              continue;
+            auto bStart = block->getAddress();
+            auto bEnd = bStart + block->getSize();
+            if (!found) {
+              start = bStart;
+              maxEnd = bEnd;
+              found = true;
+            } else {
+              start = std::min(start, bStart);
+              maxEnd = std::max(maxEnd, bEnd);
+            }
+          }
+          if (!found)
+            return llvm::Error::success();
+          if (maxEnd.getValue() - start.getValue() >
+              std::numeric_limits<uint32_t>::max())
+            return llvm::make_error<llvm::StringError>(
+                "COFF JIT graph exceeds 4 GiB 32-bit RVA range",
+                llvm::inconvertibleErrorCode());
+          *baseAddr = start;
+          if (auto *base = g.findExternalSymbolByName(g.intern("__ImageBase")))
+            g.makeAbsolute(*base, start);
+          return llvm::Error::success();
+        });
+    config.PostFixupPasses.push_back(
+        [baseAddr](llvm::jitlink::LinkGraph &g) -> llvm::Error {
+          if (!*baseAddr)
+            return llvm::Error::success();
+          auto *pdata = g.findSectionByName(".pdata");
+          if (!pdata)
+            return llvm::Error::success();
+          llvm::jitlink::SectionRange range(*pdata);
+          if (range.empty())
+            return llvm::Error::success();
+          using namespace llvm::orc::shared;
+          auto regCall = WrapperFunctionCall::Create<
+              SPSArgList<SPSExecutorAddr, SPSExecutorAddrRange>>(
+              llvm::orc::ExecutorAddr::fromPtr(&mojoOrcRegisterSEHFrames),
+              *baseAddr, range.getRange());
+          if (!regCall)
+            return regCall.takeError();
+          auto deregCall =
+              WrapperFunctionCall::Create<SPSArgList<SPSExecutorAddrRange>>(
+                  llvm::orc::ExecutorAddr::fromPtr(&mojoOrcDeregisterSEHFrames),
+                  range.getRange());
+          if (!deregCall)
+            return deregCall.takeError();
+          g.allocActions().push_back({std::move(*regCall), std::move(*deregCall)});
+          return llvm::Error::success();
+        });
   }
   llvm::Error notifyFailed(llvm::orc::MaterializationResponsibility &) override {
     return llvm::Error::success();

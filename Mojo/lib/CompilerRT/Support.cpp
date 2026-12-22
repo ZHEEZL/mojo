@@ -35,6 +35,14 @@ __m128i signedDivision(const Limbs *lhs, const Limbs *rhs, bool remainder) {
   auto *words = result.getRawData();
   return std::bit_cast<__m128i>(Limbs{words[0], words[1]});
 }
+
+__m128i unsignedDivision(const Limbs *lhs, const Limbs *rhs, bool remainder) {
+  llvm::APInt a(128, *lhs);
+  llvm::APInt b(128, *rhs);
+  auto result = remainder ? a.urem(b) : a.udiv(b);
+  auto *words = result.getRawData();
+  return std::bit_cast<__m128i>(Limbs{words[0], words[1]});
+}
 } // namespace
 
 COMPILERRT_EXPORT COMPILERRT_VISIBILITY_EXPORT __m128i
@@ -47,6 +55,18 @@ COMPILERRT_EXPORT COMPILERRT_VISIBILITY_EXPORT __m128i
 // NOLINTNEXTLINE(bugprone-reserved-identifier)
 __modti3(const Limbs *lhs, const Limbs *rhs) {
   return signedDivision(lhs, rhs, true);
+}
+
+COMPILERRT_EXPORT COMPILERRT_VISIBILITY_EXPORT __m128i
+// NOLINTNEXTLINE(bugprone-reserved-identifier)
+__udivti3(const Limbs *lhs, const Limbs *rhs) {
+  return unsignedDivision(lhs, rhs, false);
+}
+
+COMPILERRT_EXPORT COMPILERRT_VISIBILITY_EXPORT __m128i
+// NOLINTNEXTLINE(bugprone-reserved-identifier)
+__umodti3(const Limbs *lhs, const Limbs *rhs) {
+  return unsignedDivision(lhs, rhs, true);
 }
 
 // LLVM's x64 half ABI returns the binary16 bits in the low word of XMM0.
