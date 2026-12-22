@@ -46,6 +46,14 @@
                 <File Source="out\native\Globals.dll" />
                 <File Source="out\native\RuntimeGlobals.dll" />
                 <File Source="out\native\Compilation.dll" />
+                <?if $(IncludeGpu) = 1 ?>
+                <File Source="out\native\Compilation.if.lib" />
+                <File Source="out\native\Runtime.dll" />
+                <File Source="out\native\Runtime.if.lib" />
+                <File Source="out\native\DeviceContext.dll" />
+                <File Source="out\native\DeviceContext.if.lib" />
+                <File Source="out\native\lld.exe" />
+                <?endif?>
                 <RegistryValue Root="HKCU" Key="Software\MojoWindowsDev" Name="Compiler"
                                Type="string" Value="$(Version)" KeyPath="yes" />
                 <RemoveFolder Id="RemoveNative" On="uninstall" />

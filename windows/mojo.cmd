@@ -12,6 +12,7 @@ if /i "%~1"=="build" (
 set "PATH=%stage%;%PATH%"
 set "MODULAR_MOJO_MAX_IMPORT_PATH=%stage%"
 set "MODULAR_MOJO_MAX_COMPILERRT_PATH=%stage%\CompilerRT.dll"
+if exist "%stage%\lld.exe" set "MODULAR_MOJO_MAX_LLD_PATH=%stage%\lld.exe"
 set "MODULAR_CRASH_REPORTING_ENABLED=0"
 set "MODULAR_TELEMETRY_ENABLED=0"
 "%stage%\mojo.exe" %*

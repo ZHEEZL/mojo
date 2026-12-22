@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
     [ValidateSet("Analyze", "Build", "Stage", "TestABI", "TestRuntime", "TestNative",
-                 "TestCompiler", "TestStdlib", "TestExtended", "TestFile", "TestPaths", "TestLinks", "TestPython", "TestCUDA", "TestInt128")]
+                 "TestCompiler", "TestStdlib", "TestExtended", "TestFile", "TestPaths", "TestLinks",
+                 "TestDebug", "TestJITUnwind", "TestUpstream", "TestPython", "TestCUDA", "TestHIP",
+                 "TestMAXGPU", "TestInt128")]
     [string]$Action = "Analyze",
     [string]$Bazel = "$PSScriptRoot/../.win-tools/bazel.exe",
     [string]$Zig = "$PSScriptRoot/../.win-tools/ziglang/zig.exe",
@@ -12,6 +14,8 @@ param(
     [switch]$WithAMDGPU,
     [ValidatePattern('^sm_[0-9]+[a-z]?$')]
     [string]$CudaArch = "sm_120",
+    [ValidatePattern('^gfx[0-9a-z]+$')]
+    [string]$AmdArch = "gfx1036",
     [switch]$KeepGoing,
     [switch]$ReuseServer
 )
@@ -95,11 +99,12 @@ try {
             [IO.Directory]::Delete("$($dir.FullName)/target")
             [IO.Directory]::Delete($dir.FullName)
         }
-    } elseif ($Action -in "TestFile", "TestPaths", "TestInt128") {
+    } elseif ($Action -in "TestFile", "TestPaths", "TestInt128", "TestJITUnwind") {
         $test = switch ($Action) {
             "TestFile" { "test_file" }
             "TestPaths" { "test_paths" }
             "TestInt128" { "test_int128" }
+            "TestJITUnwind" { "test_jit_unwind" }
         }
         $source = "windows/$test.mojo"
         $exe = "$stage/$test.exe"
@@ -109,7 +114,76 @@ try {
         if ($LASTEXITCODE) { throw "$test compilation failed" }
         & $exe
         if ($LASTEXITCODE) { throw "$test native test failed" }
-    } elseif ($Action -in "TestStdlib", "TestExtended") {
+    } elseif ($Action -eq "TestHIP") {
+        $gpuDir = if (Test-Path "$bundle/out/gpu/out/native/mojo.exe") { "$bundle/out/gpu" } else { $bundle }
+        $gpuLauncher = "$gpuDir/mojo.cmd"
+        $gpuStage = "$gpuDir/out/native"
+        & python windows/test_hip.py
+        if ($LASTEXITCODE) { throw "HIP memory round-trip test failed" }
+        $tmp = New-Item -ItemType Directory -Force -Path "$gpuDir/hip_verify"
+        $hostExe = "$gpuStage/hip_host_extract.exe"
+        & $gpuLauncher build -I max/mojo --target-accelerator "amd:$AmdArch" -Xlinker "$gpuStage/DeviceContext.if.lib" -Xlinker "$gpuStage/Runtime.if.lib" windows/test_max_gpu.mojo -o $hostExe
+        if ($LASTEXITCODE) { throw "AMD HSACO host build failed" }
+        $extracted = & python -c "import struct, re, pathlib; data=pathlib.Path(r'$hostExe').read_bytes(); pos=0; out=None
+while True:
+    idx=data.find(b'\x7fELF', pos)
+    if idx < 0: break
+    pos=idx+1
+    if idx+64 <= len(data):
+        e_type, e_mach = struct.unpack_from('<HH', data, idx+16)
+        if e_mach == 0xE0:
+            e_shoff = struct.unpack_from('<Q', data, idx+40)[0]
+            e_shentsize, e_shnum = struct.unpack_from('<HH', data, idx+58)
+            elf = data[idx:idx+e_shoff+e_shentsize*e_shnum]
+            m = re.findall(rb'(test_max_gpu_add_one_kernel_[A-Za-z0-9_]+)', elf)
+            if m:
+                out = pathlib.Path(r'$($tmp.FullName)/add_one_$AmdArch.hsaco')
+                out.write_bytes(elf)
+                print(f'{out}|{m[0].decode()}')
+                break
+if out is None: raise SystemExit('No AMDGPU HSACO found')"
+        if ($LASTEXITCODE -or -not $extracted) { throw "HSACO extraction failed" }
+        $parts = "$extracted".Trim().Split('|', 2)
+        $hipExe = "$gpuStage/test_hip.exe"
+        & $gpuLauncher build windows/test_hip.mojo -o $hipExe
+        if ($LASTEXITCODE) { throw "test_hip.mojo build failed" }
+        & $hipExe $parts[0] $parts[1]
+        if ($LASTEXITCODE) { throw "Native Mojo HIP kernel launch failed" }
+    } elseif ($Action -eq "TestMAXGPU") {
+        $gpuDir = if (Test-Path "$bundle/out/gpu/out/native/mojo.exe") { "$bundle/out/gpu" } else { $bundle }
+        $gpuLauncher = "$gpuDir/mojo.cmd"
+        $gpuStage = "$gpuDir/out/native"
+        foreach ($accel in "amd:$AmdArch", "nvidia:$CudaArch") {
+            $tag = $accel -replace '[:]', '_'
+            Write-Output "Testing MAX DeviceContext on $accel"
+            $exe = "$gpuStage/test_max_$tag.exe"
+            & $gpuLauncher build -I max/mojo --target-accelerator $accel -Xlinker "$gpuStage/DeviceContext.if.lib" -Xlinker "$gpuStage/Runtime.if.lib" windows/test_max_gpu.mojo -o $exe
+            if ($LASTEXITCODE) { throw "MAX GPU compute build failed for $accel" }
+            & $exe
+            if ($LASTEXITCODE) { throw "MAX GPU compute run failed for $accel" }
+            $hello = "$gpuStage/gpu_hello_$tag.exe"
+            & $gpuLauncher build -I max/mojo --target-accelerator $accel -Xlinker "$gpuStage/DeviceContext.if.lib" -Xlinker "$gpuStage/Runtime.if.lib" Mojo/docs/site/code/tools/notebooks/gpu_hello.mojo -o $hello
+            if ($LASTEXITCODE) { throw "gpu_hello build failed for $accel" }
+            $out = & $hello
+            if ($LASTEXITCODE -or ($out -join "`n") -cne "Hello from the GPU") { throw "gpu_hello failed for $accel ($LASTEXITCODE): $out" }
+            Write-Output "Passed MAX DeviceContext compute and hello on $accel."
+        }
+    } elseif ($Action -eq "TestDebug") {
+        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        $bat = "$vs\VC\Auxiliary\Build\vcvars64.bat"
+        $source = "Mojo/examples/hello.mojo"
+        $line = (Select-String -Path $source -SimpleMatch 'print("Hello, Mojo!")').LineNumber
+        if (!$line) { throw "Missing hello breakpoint" }
+        & $launcher build -O0 -g -Xlinker /DEBUG -Xlinker "/PDB:$stage/debug_hello.pdb" $source -o "$stage/debug_hello.exe"
+        if ($LASTEXITCODE) { throw "Debug build failed" }
+        Push-Location $stage
+        try {
+            & cmd.exe /d /c "call `"$bat`" >nul && cl /nologo /EHsc /std:c++20 /Fo:test_debug.obj /Fe:test_debug.exe `"$PSScriptRoot\test_debug.cpp`" dbgeng.lib && test_debug.exe debug_hello.exe hello.mojo $line"
+            if ($LASTEXITCODE) { throw "Debugger check failed" }
+        } finally {
+            Pop-Location
+        }
+    } elseif ($Action -in "TestStdlib", "TestExtended", "TestUpstream") {
         $suites = @("sys/test_c_types", "time/test_time", "sys/test_dlhandle", "io/test_io_error")
         if ($Action -eq "TestExtended") {
             $suites = @(
@@ -120,18 +194,33 @@ try {
                 "collections/string/test_string_span", "collections/string/test_string"
             )
         }
+        if ($Action -eq "TestUpstream") {
+            $suites = Get-Content "$PSScriptRoot/upstream.txt"
+        }
         $failures = @()
-        foreach ($suite in $suites) {
-            Write-Output "Running $suite"
-            if ($suite -eq "collections/test_bitset") {
-                & python windows/test_bitset.py $launcher
-            } else {
-                & $launcher run -I Mojo/stdlib/test "Mojo/stdlib/test/$suite.mojo"
+        $savedPython = $env:MOJO_PYTHON
+        try {
+            if ($Action -eq "TestUpstream" -and -not $env:MOJO_PYTHON) {
+                $env:MOJO_PYTHON = (Get-Command python.exe).Source
             }
-            if ($LASTEXITCODE) {
-                if (!$KeepGoing) { throw "$suite failed with code $LASTEXITCODE" }
-                $failures += $suite
+            foreach ($suite in $suites) {
+                Write-Output "Running $suite"
+                if ($suite -eq "collections/test_bitset") {
+                    & python windows/test_bitset.py $launcher
+                } elseif ($suite -eq "format/test_format") {
+                    # Adjacent format/test_utils.mojo shadows the test_utils package.
+                    Copy-Item "Mojo/stdlib/test/$suite.mojo" "$stage/test_format.mojo"
+                    & $launcher run -I Mojo/stdlib/test "$stage/test_format.mojo"
+                } else {
+                    & $launcher run -I Mojo/stdlib/test "Mojo/stdlib/test/$suite.mojo"
+                }
+                if ($LASTEXITCODE) {
+                    if (!$KeepGoing) { throw "$suite failed with code $LASTEXITCODE" }
+                    $failures += $suite
+                }
             }
+        } finally {
+            [Environment]::SetEnvironmentVariable("MOJO_PYTHON", $savedPython, "Process")
         }
         if ($failures.Count) { throw "Failed suites: $($failures -join ', ')" }
     } elseif ($Action -eq "TestCompiler") {
@@ -185,7 +274,19 @@ try {
         $staging = $Action -in "TestNative", "Stage", "TestCUDA"
         if ($staging) {
             $Targets = @("//AsyncRT:RuntimeGlobals", "//Mojo:CompilerRT", "//MLRT:Driver/Compilation")
-            if ($Action -eq "Stage") { $Targets += "//Mojo:mojo" }
+            if ($Action -eq "Stage") {
+                $Targets += "//Mojo/stdlib/std:std"
+                if ($WithAMDGPU) {
+                    $Targets += @(
+                        "//Mojo/tools/mojo:mojo-nvidia",
+                        "//MLRT:Driver/Runtime",
+                        "//MLRT:Driver/DeviceContext",
+                        "@llvm-project//lld:lld"
+                    )
+                } else {
+                    $Targets += "//Mojo:mojo"
+                }
+            }
             if ($Action -eq "TestCUDA") {
                 $Targets += @("//Mojo/tools/mojo:mojo-nvidia", "//Mojo/stdlib/std:std")
             }
@@ -203,6 +304,8 @@ try {
         $flags += "--@llvm-project//llvm:link_llvm_dylib=false"
         if (-not $WithAMDGPU) {
             $flags += "--repo_env=MOJO_WINDOWS_OPTIONAL_AMDGPU=1"
+        } elseif (Test-Path $Zig) {
+            $flags += "--repo_env=MOJO_WINDOWS_ZIG=$((Resolve-Path -LiteralPath $Zig).Path)"
         }
         $outputRoot = $env:MOJO_WINDOWS_BAZEL_ROOT
         if (-not $outputRoot) { $outputRoot = "$PSScriptRoot/../.win-tools/bazel-root" }
@@ -268,8 +371,21 @@ try {
                 & $exe $ptx[0].FullName $kernel
                 if ($LASTEXITCODE) { throw "Native Mojo CUDA host run failed" }
             } elseif ($Action -eq "Stage") {
-                Copy-Item bazel-bin/Mojo/tools/mojo/mojo.exe $stage -Force
+                $srcMojo = if ($WithAMDGPU) { "bazel-bin/Mojo/tools/mojo/mojo-nvidia.exe" } else { "bazel-bin/Mojo/tools/mojo/mojo.exe" }
+                Copy-Item $srcMojo "$stage/mojo.exe" -Force
                 Copy-Item bazel-bin/Mojo/stdlib/std/std.mojoc $stage -Force
+                $stageList = @("mojo.exe", "std.mojoc", "CompilerRT.dll", "CompilerRT.if.lib",
+                               "LLVMSupport.dll", "Globals.dll", "RuntimeGlobals.dll", "Compilation.dll")
+                if ($WithAMDGPU) {
+                    Copy-Item bazel-bin/external/+llvm_configure+llvm-project/lld/lld.exe "$stage/lld.exe" -Force
+                    Copy-Item bazel-bin/MLRT/Driver/Compilation.if.lib $stage -Force
+                    Copy-Item bazel-bin/MLRT/Driver/Runtime.dll $stage -Force
+                    Copy-Item bazel-bin/MLRT/Driver/Runtime.if.lib $stage -Force
+                    Copy-Item bazel-bin/MLRT/Driver/DeviceContext.dll $stage -Force
+                    Copy-Item bazel-bin/MLRT/Driver/DeviceContext.if.lib $stage -Force
+                    $stageList += @("lld.exe", "Compilation.if.lib", "Runtime.dll", "Runtime.if.lib",
+                                    "DeviceContext.dll", "DeviceContext.if.lib")
+                }
                 if ($Optimized) {
                     Copy-Item windows/mojo.cmd $launcher -Force
                 }
@@ -280,11 +396,10 @@ try {
                 # TestNative may refresh DLLs independently of the compiler.
                 # Record the exact set staged together for subsequent packaging.
                 $files = @{}
-                foreach ($name in "mojo.exe", "std.mojoc", "CompilerRT.dll", "CompilerRT.if.lib",
-                         "LLVMSupport.dll", "Globals.dll", "RuntimeGlobals.dll", "Compilation.dll") {
+                foreach ($name in $stageList) {
                     $files[$name] = (Get-FileHash -LiteralPath "$stage/$name").Hash
                 }
-                @{ revision = $revision; optimized = [bool]$Optimized; files = $files } |
+                @{ revision = $revision; optimized = [bool]$Optimized; gpu = [bool]$WithAMDGPU; files = $files } |
                     ConvertTo-Json | Set-Content -LiteralPath "$bundle/out/stage.json" -Encoding ascii
                 Write-Output $version
             } else {

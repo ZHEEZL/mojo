@@ -197,7 +197,7 @@ of the compiler's development version. Increase it for each upgrade.
 
 ```powershell
 dotnet tool install wix --version 5.0.2 --tool-path .win-tools/wix
-python windows/package.py --optimized --msi 1.4.6
+python windows/package.py --optimized --msi 1.4.8
 ```
 
 In a profile without an existing installation, the following test installs
@@ -205,23 +205,76 @@ the package in a temporary directory, runs the compiler and uninstalls it.
 Pass `-PreviousMsi` with an earlier MSI path to test upgrading as well.
 
 ```powershell
-./windows/test_msi.ps1 -Msi windows/out/mojo-windows-x64-1.4.6.msi -ExpectedZip windows/out/mojo-windows-x64-opt.zip
+./windows/test_msi.ps1 -Msi windows/out/mojo-windows-x64-1.4.8.msi -PreviousMsi windows/out/release-1.4.7/mojo-windows-x64-1.4.7.msi -ExpectedZip windows/out/mojo-windows-x64-opt.zip -ExpectedCompiler windows/out/opt/out/native/mojo.exe
 ```
 
-## NVIDIA kernel test
+## AMD HIP and NVIDIA CUDA GPU support
 
-Run `./windows/build.ps1 TestCUDA -ReuseServer -CudaArch sm_120` on an
-x64 Windows machine with an NVIDIA driver and x64 Python. Choose a target
-matching CUDA device 0. This builds a separate compiler with the NVPTX
-backend linked statically under `windows/out/nvidia/out/native`. It leaves
-the default compiler, MSI and portable archive unchanged.
+`./windows/build.ps1 Stage -Optimized -WithAMDGPU -ReuseServer -Jobs 3` builds
+and stages a unified `mojo.exe` with CPU, AMDGPU and NVPTX backends alongside
+`lld.exe`, `DeviceContext.{dll,if.lib}`, `Runtime.{dll,if.lib}` and
+`Compilation.{dll,if.lib}`.
 
-The compiler reads the MAX GPU modules from `max/mojo` and emits PTX for
-the repository's `add_one_kernel` fixture. A Python test and a native Mojo
-executable independently load that PTX through the Windows CUDA Driver API,
-run one block and check all 64 values, including three outside the requested range. This tests device
-code generation and execution. It does not link a host program with the
-MAX GPU runtime or verify Mojo's `DeviceContext` at runtime.
+On Windows hosts where MSVC `cl.exe` hits `fatal error C1060` on LLVM's 36 MB
+`AMDGPUGenInstrInfo.inc` table inside `AMDGPUMCTargetDesc.cpp`,
+`bazel/public-patches/llvm_project.bzl` routes only that single translation unit
+through `windows/compile_amdgpu_desc.py` using Zig Clang targeting the MSVC ABI
+and STL (`-nostdinc++`, `/MD`, `msvcprt.lib`, `_MSC_VER=1900`, `-O2 -g0`).
+`windows/mojo.cmd` sets `MODULAR_MOJO_MAX_LLD_PATH` when `lld.exe` sits beside
+`mojo.exe`. `ObjectCompiler.cpp` closes temporary object and linker-log handles
+before launching `lld.exe` to avoid Windows sharing violations (`0x20`).
+
+```powershell
+./windows/build.ps1 TestHIP -Optimized -AmdArch gfx1036
+./windows/build.ps1 TestMAXGPU -Optimized -AmdArch gfx1036 -CudaArch sm_120
+./windows/build.ps1 TestCUDA -ReuseServer -CudaArch sm_120
+./windows/build.ps1 TestJITUnwind -Optimized
+```
+
+Verified on Ryzen 9 7845HX (Radeon 610M `gfx1036` + RTX 5070 Laptop `sm_120`):
+- `TestHIP`: HIP memory round-trip (`test_hip.py`) plus extracting the embedded
+  `gfx1036` `.hsaco` and launching it directly via `amdhip64_6.dll` (`test_hip.mojo`),
+  checking 61 incremented and 3 unchanged elements. When `hsa-runtime64.dll` is
+  absent on Windows, `AcceleratorArch.cpp` falls back to `hipGetDevicePropertiesR0600`
+  (`gcnArchName` at offset 1160).
+- `TestMAXGPU`: end-to-end `max.gpu.host.DeviceContext` compilation and execution
+  (`windows/test_max_gpu.mojo` and `gpu_hello.mojo`) on both `amd:gfx1036` and
+  `nvidia:sm_120` using the single unified `mojo.exe`.
+- `TestCUDA`: PTX emission and loading via `nvcuda.dll` from Python and Mojo.
+- `TestJITUnwind`: nested calls raising and catching errors with `finally` cleanup
+  in both JIT (using `RtlAddFunctionTable`/`RtlDeleteFunctionTable` in
+  `COFFImageBasePlugin`) and native executables.
+
+Known limitations:
+- Release packages are unsigned and were verified with a minimal `PATH`, not on a
+  separate clean Windows VM.
+- `max/mojo` sources, `ptxas.exe` / `nvptxcompiler`, and GPU drivers are not bundled.
+- `//Mojo:MojoLLDB` cannot link on Windows with `link_llvm_dylib=false`: both
+  `MojoLLDB` and `lldb24.0.0git.dll` statically link the same 89 LLVM libraries
+  without MSVC `LLVM_ABI` export annotations (even after patching
+  `lldb24.0.0git` to link `//bazel/internal:LLVMSupport`).
+  `@llvm-project//lldb:gdb-server` is marked `@platforms//:incompatible` on Windows;
+  standalone `@llvm-project//lldb:lldb` analyzes cleanly but is not bundled.
+  `TestDebug` verifies CodeView/PDB source breakpoints and stepping via `dbgeng.lib`.
+- `windows/upstream.txt` covers 232 standalone suites (including `math/test_bf16_narrow`,
+  `builtin/test_math`, `os/test_stat`, `os/test_listdir`, `os/test_link`,
+  `os/test_symlink`, `os/test_isatty`, and `tempfile/test_tempfile`).
+  `TestUpstream` automatically defaults `MOJO_PYTHON` when unset.
+- `Mojo/stdlib/test/gpu/` (6 suites) pass 12/12 on both `amd:gfx1036` and
+  `nvidia:sm_120`.
+- `HIPDriver.cpp` falls back from `amdhip64_6.dll` to `amdhip64_7.dll` (ROCm 7).
+  `CUDACompilationDevice.cpp` and `CUDACompilationDriver.cpp` enable
+  `MODULAR_NVPTX_COMPILER_PATH` (`ptxas.exe`) and `NVPTX.dll` on Windows.
+  `Target/lib/Support/HostMemory.cpp` implements `queryHostMemory()` via
+  `GlobalMemoryStatusEx`.
+- `math/test_bf16_narrow.mojo` and `windows/verify_bf16_2e32.mojo` verify the
+  subnormal-preserving `f32 -> bf16` narrowing (`(abs_b - 0x8001) < 0x007F7FFF`).
+- `StringSpan.count()` uses AVX-512BW `VPSADBW` batch accumulation (`width == 64`),
+  with the 4-way `reduce_bit_count()` fallback on other targets.
+- Windows stdlib gaps remaining: `fcntl`, `fchdir`, `os/process.mojo` (`CreateProcessW`),
+  `net/` (`Winsock2`), `experimental/sync/test_mutex` (`SRWLOCK`), and `sys/test_mman`.
+  Windows UCRT Bessel references (`_j0`, `_y1`) diverge from exact series values
+  at `j0(-49.9997)` and `y1(12.0)`/`y1(+inf)`.
 
 ## Native build status
 
