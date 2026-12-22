@@ -818,6 +818,84 @@ def _radix_sort_uint[dtype: DType, is_signed: Bool](
         if _radix_try_sorted_or_rev[dtype, is_signed](ptr, n):
             return
 
+        # Single-byte fast path (e.g. dupes16 = 0..15): if all differing bits
+        # lie in one aligned byte, fuse the OR-mask scan with a 256-bin
+        # histogram and refill in-place with zero allocation and zero scatter.
+        var k0 = _radix_key[dtype, is_signed](ptr.unsafe_offset(0)[])
+        var k1 = _radix_key[dtype, is_signed](ptr.unsafe_offset(1)[])
+        var diff = k0 ^ k1
+        var eq_run = diff == 0
+        var one_byte = True
+        var sh: UInt64 = 0
+        var i_scan = 2
+        if eq_run:
+            while i_scan < n:
+                var d = _radix_key[dtype, is_signed](ptr.unsafe_offset(i_scan)[]) ^ k0
+                if d != 0:
+                    diff = d
+                    sh = UInt64((63 - Int(count_leading_zeros(d))) & ~7)
+                    if (d & ~(UInt64(0xFF) << sh)) != 0:
+                        one_byte = False
+                    break
+                i_scan += 1
+            if i_scan == n:
+                return
+        else:
+            sh = UInt64((63 - Int(count_leading_zeros(diff))) & ~7)
+            if (diff & ~(UInt64(0xFF) << sh)) != 0:
+                one_byte = False
+
+        if one_byte:
+            var byte_mask = UInt64(0xFF) << sh
+            var inv_mask = ~byte_mask
+            var c1 = Array[UInt32, 256](fill=0)
+            var c1p = c1.unsafe_ptr()
+            var b0 = Int((k0 >> sh) & 0xFF)
+            if eq_run:
+                var b_new = Int(
+                    (_radix_key[dtype, is_signed](ptr.unsafe_offset(i_scan)[]) >> sh)
+                    & 0xFF
+                )
+                c1p.unsafe_offset(b0).unsafe_store(UInt32(i_scan))
+                c1p.unsafe_offset(b_new).unsafe_store(1)
+                i_scan += 1
+            else:
+                var b1 = Int((k1 >> sh) & 0xFF)
+                c1p.unsafe_offset(b0).unsafe_store(1)
+                c1p.unsafe_offset(b1).unsafe_store(c1p.unsafe_offset(b1)[] + 1)
+                i_scan = 2
+            while i_scan < n:
+                var k = _radix_key[dtype, is_signed](ptr.unsafe_offset(i_scan)[])
+                diff |= k ^ k0
+                if (diff & inv_mask) != 0:
+                    one_byte = False
+                    break
+                var bk = Int((k >> sh) & 0xFF)
+                c1p.unsafe_offset(bk).unsafe_store(c1p.unsafe_offset(bk)[] + 1)
+                i_scan += 1
+            if one_byte:
+                var base_k = k0 & inv_mask
+                comptime sign_xor = (
+                    UInt64(1) << UInt64(bit_w - 1)
+                ) if is_signed else UInt64(0)
+                comptime w = 64 // (bit_w // 8)
+                var out_idx = 0
+                for b in range(256):
+                    var cnt = Int(c1p.unsafe_offset(b)[])
+                    if cnt == 0:
+                        continue
+                    var val = Scalar[dtype]((base_k | (UInt64(b) << sh)) ^ sign_xor)
+                    var vec = SIMD[dtype, w](val)
+                    while cnt >= w:
+                        ptr.unsafe_store(out_idx, vec)
+                        out_idx += w
+                        cnt -= w
+                    while cnt > 0:
+                        ptr.unsafe_offset(out_idx).unsafe_store(val)
+                        out_idx += 1
+                        cnt -= 1
+                return
+
         var tmp_alloc = alloc(Layout[Scalar[dtype]](length=n))
         var tmp = tmp_alloc.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
 
