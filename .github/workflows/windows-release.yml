@@ -158,11 +158,21 @@ jobs:
           ./windows/build.ps1 TestCompiler -Optimized
           ./windows/build.ps1 TestStdlib -Optimized
 
-          # Verify stdlib (sort, StringSpan, Dict/AHasher) compiles cleanly for
-          # baseline x86-64, Intel AVX2/AVX-512, and AMD Zen 2/3/4 CPUs.
+          # Verify stdlib (sort, String/StringSpan, Dict/AHasher, math.round)
+          # links and runs cleanly as a baseline x86-64 .exe (catching missing
+          # UCRT symbols like C23 roundeven), and compiles for 7 Intel/AMD CPUs.
           $probe = "windows/out/isa_probe.mojo"
           @'
           from std.collections import Dict, List
+          from std.math import round, floor, ceil, trunc
+
+          @inline(.never)
+          def r64(x: Float64) -> Float64:
+              return round(x)
+
+          @inline(.never)
+          def r32(x: Float32) -> Float32:
+              return round(x)
 
           def main():
               var a: List[UInt64] = [5, 1, 9, 3, 7, 2, 8, 4, 6, 0]
@@ -171,13 +181,26 @@ jobs:
               sort(b)
               var c: List[Int32] = [-5, 1, -9, 3, 7, -2, 8, 4, -6, 0]
               sort(c)
+              var k80 = String("C:\\Program Files\\WindowsApps\\MojoCheck\\{0.0.0.00000000}.{a1b2c3d4-4000-1001}")
               var d = Dict[String, Int]()
-              ref v = d.setdefault("hello_world_test_string", 42)
+              ref v = d.setdefault(k80, 42)
               v += Int(a[0]) + Int(b[0]) + Int(c[0])
+              var got = d.get(k80)
               var s = StringSpan("12345678901234567890")
-              if s == "12345678901234567890" and s.is_ascii_digit():
-                  print(v, s.count("1"))
+              var rr = r64(2.5) + r64(3.5) + Float64(r32(-1.5)) + floor(2.7) + ceil(2.1) + trunc(-2.9)
+              if got and k80 == String(k80) and s == "12345678901234567890" and s.is_ascii_digit():
+                  print(got.unsafe_value(), s.count("1"), rr)
           '@ | Set-Content -Path $probe -Encoding UTF8
+
+          Write-Output "Linking and running baseline --target-cpu x86-64 executable"
+          $probeExe = "windows/out/opt/out/native/isa_probe_x64.exe"
+          & ./windows/out/opt/mojo.cmd build -O3 --target-cpu x86-64 $probe -o $probeExe
+          if ($LASTEXITCODE) { throw "Baseline x86-64 exe link failed" }
+          $probeOut = (& $probeExe | Out-String).Trim()
+          if ($LASTEXITCODE -or $probeOut -ne "33 2 7.0") {
+            throw "Unexpected baseline x86-64 probe output ($LASTEXITCODE): $probeOut"
+          }
+          Remove-Item -LiteralPath $probeExe -Force
 
           foreach ($cpu in @("x86-64", "haswell", "alderlake", "skylake-avx512", "znver2", "znver3", "znver4")) {
             Write-Output "Checking codegen for --target-cpu $cpu"
