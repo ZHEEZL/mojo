@@ -34,11 +34,9 @@ def _folded_multiply(lhs: UInt64, rhs: UInt64) -> UInt64:
     Returns:
         A value which is similar in its bitpattern to result of a folded multiply.
     """
-    # Extend to 128 bits and multiply.
+    # Extend to 128 bits and multiply in GPRs without XMM round-trips.
     var m = lhs.cast[.uint128]() * rhs.cast[.uint128]()
-    # Extract the high and low 64 bits.
-    var res = bitcast[.uint64, 2](m)
-    return res[0] ^ res[1]
+    return UInt64(m) ^ UInt64(m >> 64)
 
 
 @inline(.always)
@@ -75,6 +73,41 @@ def _read_small(data: ImmPointer[UInt8, _], length: Int) -> U128:
             return U128(a, a)
         else:
             return U128(0, 0)
+
+
+@inline(.always)
+def _read_small_words(
+    data: ImmPointer[UInt8, _], length: Int
+) -> Tuple[UInt64, UInt64]:
+    """Reads <= 8 bytes into two GPR UInt64 words matching `_read_small`."""
+    if length >= 2:
+        if length >= 4:
+            var a = (
+                data.unsafe_bitcast[UInt32]()
+                .unsafe_load[alignment=1]()
+                .cast[.uint64]()
+            )
+            var b = (
+                data.unsafe_offset(length - 4)
+                .unsafe_bitcast[UInt32]()
+                .unsafe_load[alignment=1]()
+                .cast[.uint64]()
+            )
+            return (a, b)
+        else:
+            var a = (
+                data.unsafe_bitcast[UInt16]()
+                .unsafe_load[alignment=1]()
+                .cast[.uint64]()
+            )
+            var b = data.unsafe_offset(length - 1).unsafe_load().cast[.uint64]()
+            return (a, b)
+    else:
+        if length > 0:
+            var a = data.unsafe_load().cast[.uint64]()
+            return (a, a)
+        else:
+            return (UInt64(0), UInt64(0))
 
 
 struct AHasher[key: U256](Defaultable, Hasher):
@@ -138,35 +171,61 @@ struct AHasher[key: U256](Defaultable, Hasher):
         self.buffer = _folded_multiply(new_data ^ self.buffer, multiple)
 
     @inline(.always)
+    def _large_update_words(mut self, lo: UInt64, hi: UInt64):
+        """Updates buffer from two GPR 64-bit words without XMM crossings."""
+        var combined = _folded_multiply(
+            lo ^ self.extra_keys[0], hi ^ self.extra_keys[1]
+        )
+        self.buffer = rotate_bits_left[rotation](
+            (self.buffer + self.pad) ^ combined
+        )
+
+    @inline(.always)
     def _large_update(mut self, new_data: U128):
         """Updates the buffer value with new data.
 
         Args:
             new_data: Value used for update.
         """
-        var xored = new_data ^ self.extra_keys
-        var combined = _folded_multiply(xored[0], xored[1])
-        self.buffer = rotate_bits_left[rotation](
-            (self.buffer + self.pad) ^ combined
-        )
+        self._large_update_words(new_data[0], new_data[1])
 
-    @inline(.never)
+    @inline(.always)
     def _update_long(mut self, ptr: ImmPointer[UInt8, _], length: Int):
-        var tail = (
+        var buf = self.buffer
+        var pad = self.pad
+        var ek0 = self.extra_keys[0]
+        var ek1 = self.extra_keys[1]
+        var t0 = (
             ptr.unsafe_offset(length - 16)
             .unsafe_bitcast[UInt64]()
-            .unsafe_load[width=2]()
+            .unsafe_load[alignment=1]()
         )
-        self._large_update(tail)
+        var t1 = (
+            ptr.unsafe_offset(length - 8)
+            .unsafe_bitcast[UInt64]()
+            .unsafe_load[alignment=1]()
+        )
+        buf = rotate_bits_left[rotation](
+            (buf + pad) ^ _folded_multiply(t0 ^ ek0, t1 ^ ek1)
+        )
         var offset = 0
-        while length - offset > 16:
-            var block = (
+        var limit = length - 16
+        while offset < limit:
+            var a0 = (
                 ptr.unsafe_offset(offset)
                 .unsafe_bitcast[UInt64]()
-                .unsafe_load[width=2]()
+                .unsafe_load[alignment=1]()
             )
-            self._large_update(block)
+            var a1 = (
+                ptr.unsafe_offset(offset + 8)
+                .unsafe_bitcast[UInt64]()
+                .unsafe_load[alignment=1]()
+            )
+            buf = rotate_bits_left[rotation](
+                (buf + pad) ^ _folded_multiply(a0 ^ ek0, a1 ^ ek1)
+            )
             offset += 16
+        self.buffer = buf
 
     @inline(.always)
     def update(mut self, data: ImmSpan[Byte, _]):
@@ -182,16 +241,18 @@ struct AHasher[key: U256](Defaultable, Hasher):
             if length > 16:
                 self._update_long(ptr, length)
             else:
-                var a = ptr.unsafe_bitcast[UInt64]().unsafe_load()
+                var a = (
+                    ptr.unsafe_bitcast[UInt64]().unsafe_load[alignment=1]()
+                )
                 var b = (
                     ptr.unsafe_offset(length - 8)
                     .unsafe_bitcast[UInt64]()
-                    .unsafe_load()
+                    .unsafe_load[alignment=1]()
                 )
-                self._large_update(U128(a, b))
+                self._large_update_words(a, b)
         else:
-            var value = _read_small(ptr, length)
-            self._large_update(value)
+            var lo, hi = _read_small_words(ptr, length)
+            self._large_update_words(lo, hi)
 
     @inline(.always)
     def _update_with_simd(mut self, new_data: SIMD[_, _]):

@@ -395,6 +395,7 @@ struct StringSpan[origin: ImmOrigin](
         """
         return len(self._slice) > 0
 
+    @inline(.always)
     def __hash__[H: Hasher](self, mut hasher: H):
         """Updates hasher with the underlying bytes.
 
@@ -646,59 +647,19 @@ struct StringSpan[origin: ImmOrigin](
         """
 
         var s_len = self.byte_length()
+        var rhs_len = rhs.byte_length()
+        if s_len != rhs_len:
+            return False
         var s_ptr = self.unsafe_ptr()
         var rhs_ptr = rhs.unsafe_ptr()
-        if s_len != rhs.byte_length():
-            return False
-        # same pointer and length, so equal
-        elif s_len == 0 or s_ptr == rhs_ptr:
-            return True
         if __is_run_in_comptime_interpreter:
-            return unsafe_memcmp(s_ptr, rhs_ptr, s_len) == 0
-        if s_len <= 16:
-            if s_len >= 8:
-                var a0 = s_ptr.unsafe_bitcast[UInt64]().unsafe_load[
-                    alignment=1
-                ]()
-                var b0 = rhs_ptr.unsafe_bitcast[UInt64]().unsafe_load[
-                    alignment=1
-                ]()
-                var a1 = s_ptr.unsafe_offset(s_len - 8).unsafe_bitcast[
-                    UInt64
-                ]().unsafe_load[alignment=1]()
-                var b1 = rhs_ptr.unsafe_offset(s_len - 8).unsafe_bitcast[
-                    UInt64
-                ]().unsafe_load[alignment=1]()
-                return ((a0 ^ b0) | (a1 ^ b1)) == 0
-            if s_len >= 4:
-                var a0 = s_ptr.unsafe_bitcast[UInt32]().unsafe_load[
-                    alignment=1
-                ]()
-                var b0 = rhs_ptr.unsafe_bitcast[UInt32]().unsafe_load[
-                    alignment=1
-                ]()
-                var a1 = s_ptr.unsafe_offset(s_len - 4).unsafe_bitcast[
-                    UInt32
-                ]().unsafe_load[alignment=1]()
-                var b1 = rhs_ptr.unsafe_offset(s_len - 4).unsafe_bitcast[
-                    UInt32
-                ]().unsafe_load[alignment=1]()
-                return ((a0 ^ b0) | (a1 ^ b1)) == 0
-            if s_len >= 2:
-                var a0 = s_ptr.unsafe_bitcast[UInt16]().unsafe_load[
-                    alignment=1
-                ]()
-                var b0 = rhs_ptr.unsafe_bitcast[UInt16]().unsafe_load[
-                    alignment=1
-                ]()
-                var a1 = s_ptr.unsafe_offset(s_len - 1)[]
-                var b1 = rhs_ptr.unsafe_offset(s_len - 1)[]
-                return a0 == b0 and a1 == b1
-            return s_ptr[] == rhs_ptr[]
-        return _string_bytes_eq_long(
+            if rhs_len == 0 or s_ptr == rhs_ptr:
+                return True
+            return unsafe_memcmp(s_ptr, rhs_ptr, rhs_len) == 0
+        return _string_bytes_eq(
             s_ptr.unsafe_origin_cast[ImmUntrackedOrigin](),
             rhs_ptr.unsafe_origin_cast[ImmUntrackedOrigin](),
-            s_len,
+            rhs_len,
         )
 
     @inline(.always)
@@ -3226,17 +3187,75 @@ def _is_ascii_digit_simd(data: ImmSpan[Byte, _]) -> Bool:
     return True
 
 
-@inline(.never)
+@inline(.always)
+def _string_bytes_eq(
+    s1: ImmPointer[Byte, ImmUntrackedOrigin],
+    s2: ImmPointer[Byte, ImmUntrackedOrigin],
+    n: Int,
+) -> Bool:
+    """Byte equality check (short-circuiting <=16B, SIMD >16B; n==0 safe)."""
+    if n <= 16:
+        if n >= 8:
+            if (
+                s1.unsafe_bitcast[UInt64]().unsafe_load[alignment=1]()
+                != s2.unsafe_bitcast[UInt64]().unsafe_load[alignment=1]()
+            ):
+                return False
+            return (
+                s1.unsafe_offset(n - 8)
+                .unsafe_bitcast[UInt64]()
+                .unsafe_load[alignment=1]()
+                == s2.unsafe_offset(n - 8)
+                .unsafe_bitcast[UInt64]()
+                .unsafe_load[alignment=1]()
+            )
+        if n >= 4:
+            if (
+                s1.unsafe_bitcast[UInt32]().unsafe_load[alignment=1]()
+                != s2.unsafe_bitcast[UInt32]().unsafe_load[alignment=1]()
+            ):
+                return False
+            return (
+                s1.unsafe_offset(n - 4)
+                .unsafe_bitcast[UInt32]()
+                .unsafe_load[alignment=1]()
+                == s2.unsafe_offset(n - 4)
+                .unsafe_bitcast[UInt32]()
+                .unsafe_load[alignment=1]()
+            )
+        if n >= 2:
+            if (
+                s1.unsafe_bitcast[UInt16]().unsafe_load[alignment=1]()
+                != s2.unsafe_bitcast[UInt16]().unsafe_load[alignment=1]()
+            ):
+                return False
+            return s1.unsafe_offset(n - 1)[] == s2.unsafe_offset(n - 1)[]
+        if n == 1:
+            return s1[] == s2[]
+        return True
+    return _string_bytes_eq_long(s1, s2, n)
+
+
+@inline(.always)
 def _string_bytes_eq_long(
     s1: ImmPointer[Byte, ImmUntrackedOrigin],
     s2: ImmPointer[Byte, ImmUntrackedOrigin],
     n: Int,
 ) -> Bool:
-    """Outlined SIMD equality check for strings longer than 16 bytes."""
+    """SIMD equality check for strings longer than 16 bytes."""
+    if s1 == s2:
+        return True
     comptime width = simd_width_of[DType.uint8]()
-    var i = 0
     if n >= width:
-        while i + width <= n:
+        if (
+            s1.unsafe_load[width=width](0)
+            .ne(s2.unsafe_load[width=width](0))
+            .reduce_or()
+        ):
+            return False
+        var last = n - width
+        var i = width
+        while i < last:
             if (
                 s1.unsafe_load[width=width](i)
                 .ne(s2.unsafe_load[width=width](i))
@@ -3244,28 +3263,35 @@ def _string_bytes_eq_long(
             ):
                 return False
             i += width
-        if i < n:
-            var tail = n - width
+        return not (
+            s1.unsafe_load[width=width](last)
+            .ne(s2.unsafe_load[width=width](last))
+            .reduce_or()
+        )
+    # 17 <= n < width: overlapping fixed-width windows without a loop.
+    comptime if width > 32:
+        if n >= 32:
+            if (
+                s1.unsafe_load[width=32](0)
+                .ne(s2.unsafe_load[width=32](0))
+                .reduce_or()
+            ):
+                return False
             return not (
-                s1.unsafe_load[width=width](tail)
-                .ne(s2.unsafe_load[width=width](tail))
+                s1.unsafe_load[width=32](n - 32)
+                .ne(s2.unsafe_load[width=32](n - 32))
                 .reduce_or()
             )
-        return True
-    # 17 <= n < width: compare in 16-byte chunks plus overlapping tail.
-    while i + 16 <= n:
+    comptime if width > 16:
         if (
-            s1.unsafe_load[width=16](i)
-            .ne(s2.unsafe_load[width=16](i))
+            s1.unsafe_load[width=16](0)
+            .ne(s2.unsafe_load[width=16](0))
             .reduce_or()
         ):
             return False
-        i += 16
-    if i < n:
-        var tail = n - 16
         return not (
-            s1.unsafe_load[width=16](tail)
-            .ne(s2.unsafe_load[width=16](tail))
+            s1.unsafe_load[width=16](n - 16)
+            .ne(s2.unsafe_load[width=16](n - 16))
             .reduce_or()
         )
     return True

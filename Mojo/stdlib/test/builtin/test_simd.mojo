@@ -763,6 +763,19 @@ def test_round() raises:
     assert_equal(Float32.__round__(Float32(2.5)), 2.0)
     assert_equal(Float32.__round__(Float32(3.5)), 4.0)
     assert_equal(Float32.__round__(Float32(-3.5)), -4.0)
+    assert_equal(Float32.__round__(Float32(0.5)), 0.0)
+    assert_equal(Float32.__round__(Float32(-0.5)), -0.0)
+    assert_equal(Float32.__round__(Float32(8388607.5)), 8388608.0)
+
+    assert_equal(Float64.__round__(Float64(0.5)), 0.0)
+    assert_equal(Float64.__round__(Float64(-0.5)), -0.0)
+    assert_equal(Float64.__round__(Float64(1.5)), 2.0)
+    assert_equal(Float64.__round__(Float64(2.5)), 2.0)
+    assert_equal(Float64.__round__(Float64(-2.5)), -2.0)
+    assert_equal(Float64.__round__(Float64(4503599627370495.5)), 4503599627370496.0)
+    assert_equal(Float64.__round__(Float64(1e100)), 1e100)
+    assert_true(isnan(Float64.__round__(Float64(0.0) / Float64(0.0))))
+    assert_true(isinf(Float64.__round__(Float64(1.0) / Float64(0.0))))
 
     comptime F = SIMD[.float32, 4]
     assert_equal(F.__round__(F(1.5, 2.5, -2.5, -3.5)), F(2.0, 2.0, -2.0, -4.0))

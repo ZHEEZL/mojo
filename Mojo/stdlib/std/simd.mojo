@@ -2344,6 +2344,18 @@ struct SIMD[dtype: DType, length: SIMDLength](
             ]:
                 return f(self)
 
+            comptime if (
+                CompilationTarget.is_windows()
+                and CompilationTarget.is_x86()
+                and not CompilationTarget._has_feature["sse4.1"]()
+                and Self.dtype.is_floating_point()
+            ):
+                # LLVM lowers `pop.round` (`llvm.roundeven`) to a C23
+                # `roundeven`/`roundevenf` libcall without SSE4.1, which
+                # Windows UCRT does not export. Compute IEEE-754 ties-to-even
+                # with baseline SSE2 arithmetic instead.
+                return _roundeven_ieee754(self)
+
         return Self(mlir_value=__mlir_op.`pop.round`(self._mlir_value))
 
     @inline(.nodebug)
@@ -4525,3 +4537,42 @@ def _write_scalar[
         comptime assert (
             False
         ), "unable to write dtype, only integral/float/bool supported"
+
+
+@inline(.always)
+def _roundeven_ieee754[
+    dtype: DType, length: SIMDLength, //
+](x: SIMD[dtype, length]) -> SIMD[dtype, length]:
+    """IEEE-754 round-to-nearest-even without SSE4.1 or C23 `roundeven` libcall."""
+    comptime if dtype == DType.float64:
+        comptime sign_mask = SIMD[DType.uint64, length](0x8000_0000_0000_0000)
+        comptime two_to_52_bits = SIMD[DType.uint64, length](
+            0x4330_0000_0000_0000
+        )
+        comptime two_to_52 = SIMD[DType.float64, length](4503599627370496.0)
+        var xf = rebind[SIMD[DType.float64, length]](x)
+        var x_bits = bitcast[DType.uint64](xf)
+        var sign = x_bits & sign_mask
+        var magic = bitcast[DType.float64](two_to_52_bits | sign)
+        var rounded = (xf + magic) - magic
+        var signed = bitcast[DType.float64](
+            (bitcast[DType.uint64](rounded) & ~sign_mask) | sign
+        )
+        var ax = bitcast[DType.float64](x_bits & ~sign_mask)
+        return rebind[SIMD[dtype, length]](ax.lt(two_to_52).select(signed, xf))
+    elif dtype == DType.float32:
+        comptime sign_mask = SIMD[DType.uint32, length](0x8000_0000)
+        comptime two_to_23_bits = SIMD[DType.uint32, length](0x4B00_0000)
+        comptime two_to_23 = SIMD[DType.float32, length](8388608.0)
+        var xf = rebind[SIMD[DType.float32, length]](x)
+        var x_bits = bitcast[DType.uint32](xf)
+        var sign = x_bits & sign_mask
+        var magic = bitcast[DType.float32](two_to_23_bits | sign)
+        var rounded = (xf + magic) - magic
+        var signed = bitcast[DType.float32](
+            (bitcast[DType.uint32](rounded) & ~sign_mask) | sign
+        )
+        var ax = bitcast[DType.float32](x_bits & ~sign_mask)
+        return rebind[SIMD[dtype, length]](ax.lt(two_to_23).select(signed, xf))
+    else:
+        return _roundeven_ieee754(x.cast[DType.float32]()).cast[dtype]()

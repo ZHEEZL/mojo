@@ -28,6 +28,7 @@ from std.collections.string.string_span import (
     CodepointSliceIter,
     GraphemeIndicesIter,
     GraphemeSliceIter,
+    _string_bytes_eq,
 )
 from std.builtin.builtin_slice import ContiguousSlice
 from std.hash.hasher import Hasher
@@ -1092,6 +1093,7 @@ struct String(
         """
         return self._interior_slice()[grapheme=grapheme]
 
+    @inline(.always)
     @stable(since="1.0")
     def __eq__(self, rhs: String) -> Bool:
         """Compares two Strings if they have the same values.
@@ -1102,18 +1104,21 @@ struct String(
         Returns:
             True if the Strings are equal and False otherwise.
         """
-        # Early exit if lengths differ
         var self_len = self.byte_length()
-        var other_len = rhs.byte_length()
-        if self_len != other_len:
+        var rhs_len = rhs.byte_length()
+        if self_len != rhs_len:
             return False
         var self_ptr = self.unsafe_ptr()
         var rhs_ptr = rhs.unsafe_ptr()
-        # same pointer and length, so equal
-        if self_len == 0 or self_ptr == rhs_ptr:
-            return True
-        # Compare memory directly
-        return unsafe_memcmp(self_ptr, rhs_ptr, self_len) == 0
+        if __is_run_in_comptime_interpreter:
+            if self_len == 0 or self_ptr == rhs_ptr:
+                return True
+            return unsafe_memcmp(self_ptr, rhs_ptr, self_len) == 0
+        return _string_bytes_eq(
+            self_ptr.unsafe_origin_cast[ImmUntrackedOrigin](),
+            rhs_ptr.unsafe_origin_cast[ImmUntrackedOrigin](),
+            self_len,
+        )
 
     @inline(.nodebug)
     @stable(since="1.0")
@@ -1692,6 +1697,7 @@ struct String(
         """
         return Span(unsafe_ptr=self.unsafe_ptr_mut(), length=self.byte_length())
 
+    @inline(.always)
     def byte_length(self) -> Int:
         """Gets the string length in bytes.
 
@@ -2081,6 +2087,7 @@ struct String(
         """
         return self._interior_slice().lstrip()
 
+    @inline(.always)
     @stable(since="1.3")
     def __hash__[H: Hasher](self, mut hasher: H):
         """Updates hasher with the underlying bytes.

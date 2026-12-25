@@ -2165,5 +2165,40 @@ def test_string_niche() raises:
     assert_false(Optional[String](None))
 
 
+def test_string_eq_all_lengths_and_positions() raises:
+    # Exercise inline (SSO <=23B), heap (>23B), and mixed static vs inline
+    # equality across lengths 0..130 and every single-byte difference.
+    var s_empty = String()
+    assert_true(s_empty == String(""))
+    assert_false(s_empty != String(""))
+
+    # Mixed static literal vs inline SSO String
+    var static_s = String("static_short")
+    var inline_s = String("static_")
+    inline_s += "short"
+    assert_true(static_s == inline_s)
+    assert_false(static_s != inline_s)
+    assert_true(inline_s == static_s)
+    var inline_diff = String("static_")
+    inline_diff += "shorX"
+    assert_false(static_s == inline_diff)
+    assert_true(static_s != inline_diff)
+
+    var base = String()
+    for n in range(131):
+        var a = String(base)
+        var b = String(base)
+        assert_true(a == b)
+        assert_false(a != b)
+        assert_true(a == a)
+        for pos in range(n):
+            var mut_b = String(base)
+            var ptr = mut_b.unsafe_ptr_mut()
+            ptr.unsafe_offset(pos)[] ^= UInt8(1)
+            assert_false(a == mut_b)
+            assert_true(a != mut_b)
+        base += chr(ord("a") + (n % 26))
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
