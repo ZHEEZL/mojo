@@ -309,6 +309,9 @@ if out is None: raise SystemExit('No AMDGPU HSACO found')"
         }
         $outputRoot = $env:MOJO_WINDOWS_BAZEL_ROOT
         if (-not $outputRoot) { $outputRoot = "$PSScriptRoot/../.win-tools/bazel-root" }
+        if ($env:MOJO_WINDOWS_BAZEL_DISK_CACHE) {
+            $flags += "--disk_cache=$($env:MOJO_WINDOWS_BAZEL_DISK_CACHE)"
+        }
         if ($Action -eq "Analyze") { $flags += "--nobuild" }
         if ($KeepGoing -or $Action -eq "Analyze") { $flags += "--keep_going" }
         # Locate the non-default MSVC installation for Bazel's toolchain

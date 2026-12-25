@@ -97,6 +97,7 @@ def main() -> int:
         "-nostdinc++",
         "-target",
         "x86_64-windows-msvc",
+        "-mcpu=x86_64",
         "-std=c++20",
         "-D_DLL",
         "-D_MT",

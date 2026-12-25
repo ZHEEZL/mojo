@@ -1,0 +1,261 @@
+name: Windows x64 Release (MSI + ZIP)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "3-part MSI version (e.g. 1.4.9). Leave blank to auto-generate 1.4.<run_number>."
+        required: false
+        default: ""
+      include_gpu:
+        description: "Include AMDGPU + NVPTX backends and lld.exe (-WithAMDGPU)"
+        required: false
+        type: boolean
+        default: false
+      publish_release:
+        description: "Create/update a GitHub Release with the built MSI and ZIP"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-msi:
+    name: Build & Verify Windows x64 MSI (Intel + AMD)
+    runs-on: windows-2022
+    timeout-minutes: 350
+
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Free disk space on runner
+        run: |
+          $before = [math]::Round((Get-PSDrive C).Free / 1GB, 1)
+          Write-Output "Free C: before cleanup: ${before} GB"
+          if ($before -lt 65) {
+            $paths = @(
+              "C:\Program Files\Android",
+              "C:\Android",
+              "C:\ghcup",
+              "C:\Strawberry",
+              "C:\Miniconda",
+              "C:\hostedtoolcache\windows\CodeQL",
+              "C:\SeleniumWebDrivers",
+              "C:\rtools43",
+              "C:\rtools44",
+              "C:\msys64"
+            )
+            foreach ($p in $paths) {
+              if (Test-Path $p) {
+                Write-Output "Removing $p ..."
+                Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue
+              }
+            }
+          }
+          $after = [math]::Round((Get-PSDrive C).Free / 1GB, 1)
+          Write-Output "Free C: after cleanup: ${after} GB"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Resolve release version and build flags
+        id: cfg
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_GPU: ${{ inputs.include_gpu }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+        run: |
+          if ($env:REF_TYPE -eq "tag") {
+            $tag = $env:REF_NAME
+            $ver = $tag.TrimStart("v")
+            $publish = "true"
+            $gpu = "false"
+          } else {
+            $ver = "$($env:INPUT_VERSION)".Trim()
+            if (-not $ver) {
+              $ver = "1.4.$($env:RUN_NUMBER)"
+            }
+            $tag = "v$ver"
+            $publish = "$($env:INPUT_PUBLISH)"
+            $gpu = "$($env:INPUT_GPU)"
+          }
+          if ($ver -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw "MSI version '$ver' must match X.Y.Z (three numeric parts, e.g. 1.4.9)."
+          }
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "publish=$publish" >> $env:GITHUB_OUTPUT
+          "gpu=$gpu" >> $env:GITHUB_OUTPUT
+          Write-Output "Version=$ver Tag=$tag Publish=$publish IncludeGPU=$gpu"
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: "x64"
+
+      - name: Install Bazel 9.0.0 and WiX 5.0.2
+        env:
+          INCLUDE_GPU: ${{ steps.cfg.outputs.gpu }}
+        run: |
+          New-Item -ItemType Directory -Force .win-tools | Out-Null
+          $bazelUrl = "https://releases.bazel.build/9.0.0/release/bazel-9.0.0-windows-x86_64.exe"
+          Invoke-WebRequest $bazelUrl -OutFile .win-tools/bazel.exe
+          $expected = "463FAEE497DF2913854D80776784137CB47F42960B4EF4E4F85068C8DA4849A8"
+          $actual = (Get-FileHash .win-tools/bazel.exe -Algorithm SHA256).Hash
+          if ($actual -ne $expected) {
+            throw "Bazel SHA-256 mismatch: $actual != $expected"
+          }
+          dotnet tool install wix --version 5.0.2 --tool-path .win-tools/wix
+          if ($env:INCLUDE_GPU -eq "true") {
+            python -m pip install --only-binary=:all: --target .win-tools ziglang==0.15.2
+          }
+
+      - name: Restore Bazel disk cache
+        uses: actions/cache@v4
+        with:
+          path: C:\bcache
+          key: win-bazel-x64-gpu-${{ steps.cfg.outputs.gpu }}-${{ hashFiles('MODULE.bazel', 'bazel/**', 'windows/build.ps1', 'windows/compile_amdgpu_desc.py') }}
+          restore-keys: |
+            win-bazel-x64-gpu-${{ steps.cfg.outputs.gpu }}-
+
+      - name: Build & Stage optimized Mojo compiler (portable x86-64 for Intel & AMD)
+        env:
+          MOJO_WINDOWS_BAZEL_ROOT: C:\b
+          MOJO_WINDOWS_BAZEL_DISK_CACHE: C:\bcache
+          INCLUDE_GPU: ${{ steps.cfg.outputs.gpu }}
+        run: |
+          New-Item -ItemType Directory -Force C:\b, C:\bcache | Out-Null
+          $argsList = @("Stage", "-Optimized", "-ReuseServer", "-Jobs", "2")
+          if ($env:INCLUDE_GPU -eq "true") {
+            $argsList += "-WithAMDGPU"
+          }
+          & ./windows/build.ps1 @argsList
+
+      - name: Verify compiler, stdlib, and Intel + AMD x86-64 codegen portability
+        run: |
+          ./windows/build.ps1 TestCompiler -Optimized
+          ./windows/build.ps1 TestStdlib -Optimized
+
+          # Verify stdlib (sort, StringSpan, Dict/AHasher) compiles cleanly for
+          # baseline x86-64, Intel AVX2/AVX-512, and AMD Zen 2/3/4 CPUs.
+          $probe = "windows/out/isa_probe.mojo"
+          @'
+          from std.collections import Dict, List
+
+          def main():
+              var a: List[UInt64] = [5, 1, 9, 3, 7, 2, 8, 4, 6, 0]
+              sort(a)
+              var b: List[UInt32] = [5, 1, 9, 3, 7, 2, 8, 4, 6, 0]
+              sort(b)
+              var c: List[Int32] = [-5, 1, -9, 3, 7, -2, 8, 4, -6, 0]
+              sort(c)
+              var d = Dict[String, Int]()
+              ref v = d.setdefault("hello_world_test_string", 42)
+              v += Int(a[0]) + Int(b[0]) + Int(c[0])
+              var s = StringSpan("12345678901234567890")
+              if s == "12345678901234567890" and s.is_ascii_digit():
+                  print(v, s.count("1"))
+          '@ | Set-Content -Path $probe -Encoding UTF8
+
+          foreach ($cpu in @("x86-64", "haswell", "alderlake", "skylake-avx512", "znver2", "znver3", "znver4")) {
+            Write-Output "Checking codegen for --target-cpu $cpu"
+            & ./windows/out/opt/mojo.cmd build --emit object -O3 --target-cpu $cpu $probe -o "windows/out/isa_$cpu.obj"
+            if ($LASTEXITCODE) { throw "Codegen failed for target-cpu=$cpu" }
+            Remove-Item -LiteralPath "windows/out/isa_$cpu.obj" -Force
+          }
+          Remove-Item -LiteralPath $probe -Force
+
+      - name: Package portable ZIP and WiX MSI installer
+        env:
+          REL_VER: ${{ steps.cfg.outputs.version }}
+        run: |
+          python windows/package.py --optimized --msi "$($env:REL_VER)"
+
+      - name: End-to-end MSI install, JIT/native compile, and uninstall test
+        env:
+          REL_VER: ${{ steps.cfg.outputs.version }}
+        run: |
+          $ver = $env:REL_VER
+          ./windows/test_msi.ps1 `
+            -Msi "windows/out/mojo-windows-x64-$ver.msi" `
+            -ExpectedZip "windows/out/mojo-windows-x64-opt.zip" `
+            -ExpectedCompiler "windows/out/opt/out/native/mojo.exe"
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mojo-windows-x64-${{ steps.cfg.outputs.version }}
+          retention-days: 30
+          path: |
+            windows/out/mojo-windows-x64-${{ steps.cfg.outputs.version }}.msi
+            windows/out/mojo-windows-x64-${{ steps.cfg.outputs.version }}.msi.sha256
+            windows/out/mojo-windows-x64-opt.zip
+            windows/out/mojo-windows-x64-opt.zip.sha256
+
+      - name: Publish GitHub Release
+        if: steps.cfg.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_VER: ${{ steps.cfg.outputs.version }}
+          REL_TAG: ${{ steps.cfg.outputs.tag }}
+        run: |
+          $ver = $env:REL_VER
+          $tag = $env:REL_TAG
+          $msi = "windows/out/mojo-windows-x64-$ver.msi"
+          $msiSha = "$msi.sha256"
+          $zip = "windows/out/mojo-windows-x64-opt.zip"
+          $zipSha = "$zip.sha256"
+          $notes = @"
+          ## Mojo Windows x64 Dev ($ver)
+
+          Native Windows x64 compiler and standard library built with baseline x86-64 compatibility (**Intel & AMD CPUs** — SSE2/AVX2/AVX-512 auto-dispatched at compile time for the user's target CPU).
+
+          ### Downloads
+          - **Windows Installer (`.msi`)**: ``mojo-windows-x64-$ver.msi`` — per-user install to ``%LOCALAPPDATA%\Programs\MojoWindowsDev`` (no admin privileges required, Start Menu shortcut, clean uninstall).
+          - **Portable Archive (`.zip`)**: ``mojo-windows-x64-opt.zip`` — extract anywhere and run ``mojo.cmd``.
+          - **SHA-256 Checksums**: ``*.sha256``
+
+          ### Quick Start
+          ``````cmd
+          mojo.cmd --version
+          mojo.cmd run hello.mojo
+          mojo.cmd build hello.mojo -o hello.exe
+          ``````
+
+          > Note: Unsigned community dev build. ``mojo.cmd build`` requires Visual Studio x64 C++ Build Tools.
+          "@
+
+          $notesFile = "windows/out/release-notes.md"
+          Set-Content -Path $notesFile -Value $notes -Encoding UTF8
+
+          $exists = $false
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+
+          if ($exists) {
+            gh release upload $tag $msi $msiSha $zip $zipSha --clobber
+            gh release edit $tag --notes-file $notesFile
+          } else {
+            gh release create $tag $msi $msiSha $zip $zipSha `
+              --target "$($env:GITHUB_SHA)" `
+              --title "Mojo Windows x64 $ver" `
+              --notes-file $notesFile `
+              --prerelease
+          }
