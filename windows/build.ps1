@@ -325,8 +325,9 @@ if out is None: raise SystemExit('No AMDGPU HSACO found')"
             $env:BAZEL_WINSDK_FULL_VERSION = "10.0.26100.0"
         }
         # The upstream RC files request C++20 (and are skipped here); MSVC needs
-        # its own spelling of the language-standard flag.
-        $flags += @("--cxxopt=/std:c++20", "--host_cxxopt=/std:c++20")
+        # its own spelling of the language-standard flag plus /utf-8 for fmt.
+        $flags += @("--cxxopt=/std:c++20", "--cxxopt=/utf-8",
+                    "--host_cxxopt=/std:c++20", "--host_cxxopt=/utf-8")
         # Match common.bazelrc across consumers and host tools. MSVC's
         # default __cplusplus value selects incompatible OTel wrapper types.
         $flags += @("--@opentelemetry-cpp//api:with_cxx_stdlib=2017",
