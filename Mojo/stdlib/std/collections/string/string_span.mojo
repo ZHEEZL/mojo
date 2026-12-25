@@ -2384,8 +2384,19 @@ struct StringSpan[origin: ImmOrigin](
         var data = self.as_bytes()
         # Unsigned subtraction maps bytes below '0' above 9 as well.
         comptime zero = UInt8(ord("0"))
-        if (data.unsafe_ptr()[] - zero) > 9:
+        var ptr = data.unsafe_ptr()
+        if (ptr[] - zero) > 9:
             return False
+        # Short strings stay inline: the outlined SIMD body's prologue costs
+        # more than the scalar loop for fewer than one vector of bytes.
+        comptime width = simd_width_of[DType.uint8]()
+        if len(data) < width:
+            var i = 1
+            while i < len(data):
+                if (ptr.unsafe_offset(i)[] - zero) > 9:
+                    return False
+                i += 1
+            return True
         return _is_ascii_digit_simd(data)
 
     def isupper(self) -> Bool:
@@ -3158,7 +3169,7 @@ def _is_ascii_digit_simd(data: ImmSpan[Byte, _]) -> Bool:
         var tail = ptr.unsafe_load[width=width](len(data) - width)
         return not (tail - zero).gt(9).reduce_or()
     while i < len(data):
-        if data[i] < zero or data[i] > UInt8(ord("9")):
+        if (data[i] - zero) > 9:
             return False
         i += 1
     return True

@@ -1195,6 +1195,14 @@ def test_ascii_scan_boundaries() raises:
         assert_equal(mixed.count("9"), 2 * n)
         assert_equal(mixed.count("\0"), 1)
         assert_equal(mixed.count("é"), 1)
+    # Short strings (below one SIMD width) take the inline scalar path; make
+    # sure an invalid byte at any position is still rejected.
+    for n in range(1, width + 2):
+        for pos in range(n):
+            var bad_hi = String("9") * pos + ":" + String("9") * (n - pos - 1)
+            assert_false(StringSpan(bad_hi).is_ascii_digit())
+            var bad_lo = String("9") * pos + "/" + String("9") * (n - pos - 1)
+            assert_false(StringSpan(bad_lo).is_ascii_digit())
 
 
 def test_is_ascii_printable() raises:
