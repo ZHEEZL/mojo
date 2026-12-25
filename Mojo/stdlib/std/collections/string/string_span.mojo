@@ -597,6 +597,7 @@ struct StringSpan[origin: ImmOrigin](
     def __len__(self) -> Int:
         ...
 
+    @inline(.always)
     def __eq__(self, rhs_same: Self) -> Bool __accesses(imm Self.origin):
         """Verifies if a `StringSpan` is equal to another `StringSpan` with the
         same origin.
@@ -609,6 +610,7 @@ struct StringSpan[origin: ImmOrigin](
         """
         return Self.__eq__(self, rhs=rhs_same)
 
+    @inline(.always)
     def __eq__(self, rhs: String) -> Bool:
         """Verifies if a `StringSpan` is equal to another `String`.
 
@@ -620,6 +622,7 @@ struct StringSpan[origin: ImmOrigin](
         """
         return self == StringSpan(rhs)
 
+    @inline(.always)
     def __eq__(self, rhs: StringLiteral) -> Bool:
         """Verifies if a `StringSpan` is equal to a `StringLiteral`.
 
@@ -631,6 +634,7 @@ struct StringSpan[origin: ImmOrigin](
         """
         return self == StaticString(rhs)
 
+    @inline(.always)
     def __eq__(self, rhs: StringSpan) -> Bool __accesses(imm Self.origin):
         """Verifies if a `StringSpan` is equal to another `StringSpan`.
 
@@ -649,8 +653,55 @@ struct StringSpan[origin: ImmOrigin](
         # same pointer and length, so equal
         elif s_len == 0 or s_ptr == rhs_ptr:
             return True
-        return unsafe_memcmp(s_ptr, rhs_ptr, s_len) == 0
+        if __is_run_in_comptime_interpreter:
+            return unsafe_memcmp(s_ptr, rhs_ptr, s_len) == 0
+        if s_len <= 16:
+            if s_len >= 8:
+                var a0 = s_ptr.unsafe_bitcast[UInt64]().unsafe_load[
+                    alignment=1
+                ]()
+                var b0 = rhs_ptr.unsafe_bitcast[UInt64]().unsafe_load[
+                    alignment=1
+                ]()
+                var a1 = s_ptr.unsafe_offset(s_len - 8).unsafe_bitcast[
+                    UInt64
+                ]().unsafe_load[alignment=1]()
+                var b1 = rhs_ptr.unsafe_offset(s_len - 8).unsafe_bitcast[
+                    UInt64
+                ]().unsafe_load[alignment=1]()
+                return ((a0 ^ b0) | (a1 ^ b1)) == 0
+            if s_len >= 4:
+                var a0 = s_ptr.unsafe_bitcast[UInt32]().unsafe_load[
+                    alignment=1
+                ]()
+                var b0 = rhs_ptr.unsafe_bitcast[UInt32]().unsafe_load[
+                    alignment=1
+                ]()
+                var a1 = s_ptr.unsafe_offset(s_len - 4).unsafe_bitcast[
+                    UInt32
+                ]().unsafe_load[alignment=1]()
+                var b1 = rhs_ptr.unsafe_offset(s_len - 4).unsafe_bitcast[
+                    UInt32
+                ]().unsafe_load[alignment=1]()
+                return ((a0 ^ b0) | (a1 ^ b1)) == 0
+            if s_len >= 2:
+                var a0 = s_ptr.unsafe_bitcast[UInt16]().unsafe_load[
+                    alignment=1
+                ]()
+                var b0 = rhs_ptr.unsafe_bitcast[UInt16]().unsafe_load[
+                    alignment=1
+                ]()
+                var a1 = s_ptr.unsafe_offset(s_len - 1)[]
+                var b1 = rhs_ptr.unsafe_offset(s_len - 1)[]
+                return a0 == b0 and a1 == b1
+            return s_ptr[] == rhs_ptr[]
+        return _string_bytes_eq_long(
+            s_ptr.unsafe_origin_cast[ImmUntrackedOrigin](),
+            rhs_ptr.unsafe_origin_cast[ImmUntrackedOrigin](),
+            s_len,
+        )
 
+    @inline(.always)
     def __ne__(self, rhs_same: Self) -> Bool __accesses(imm Self.origin):
         """Verifies if a `StringSpan` is not equal to another `StringSpan` with
         the same origin.
@@ -3172,4 +3223,49 @@ def _is_ascii_digit_simd(data: ImmSpan[Byte, _]) -> Bool:
         if (data[i] - zero) > 9:
             return False
         i += 1
+    return True
+
+
+@inline(.never)
+def _string_bytes_eq_long(
+    s1: ImmPointer[Byte, ImmUntrackedOrigin],
+    s2: ImmPointer[Byte, ImmUntrackedOrigin],
+    n: Int,
+) -> Bool:
+    """Outlined SIMD equality check for strings longer than 16 bytes."""
+    comptime width = simd_width_of[DType.uint8]()
+    var i = 0
+    if n >= width:
+        while i + width <= n:
+            if (
+                s1.unsafe_load[width=width](i)
+                .ne(s2.unsafe_load[width=width](i))
+                .reduce_or()
+            ):
+                return False
+            i += width
+        if i < n:
+            var tail = n - width
+            return not (
+                s1.unsafe_load[width=width](tail)
+                .ne(s2.unsafe_load[width=width](tail))
+                .reduce_or()
+            )
+        return True
+    # 17 <= n < width: compare in 16-byte chunks plus overlapping tail.
+    while i + 16 <= n:
+        if (
+            s1.unsafe_load[width=16](i)
+            .ne(s2.unsafe_load[width=16](i))
+            .reduce_or()
+        ):
+            return False
+        i += 16
+    if i < n:
+        var tail = n - 16
+        return not (
+            s1.unsafe_load[width=16](tail)
+            .ne(s2.unsafe_load[width=16](tail))
+            .reduce_or()
+        )
     return True

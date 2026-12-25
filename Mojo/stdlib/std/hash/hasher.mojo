@@ -40,6 +40,7 @@ struct DefaultHashBuilder[H: Hasher & Defaultable & Deinitable](
     comptime Hasher = Self.H
     """Type of the produced Hasher."""
 
+    @inline(.always)
     def build_hasher(self) -> Self.Hasher:
         """Produces the hasher by default initialization.
 
@@ -58,6 +59,7 @@ trait HasherBuilder:
     comptime Hasher: Hasher & Deinitable
     """Type of the produced hasher."""
 
+    @inline(.always)
     def build_hasher(self) -> Self.Hasher:
         """Constructs the hasher.
 
@@ -66,6 +68,7 @@ trait HasherBuilder:
         """
         ...
 
+    @inline(.always)
     def hash[T: Hashable](self, hashable: T) -> UInt64:
         """Hashes a value using a newly constructed hasher.
 

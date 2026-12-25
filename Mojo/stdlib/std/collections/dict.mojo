@@ -1266,6 +1266,7 @@ struct Dict[
     # Methods
     # ===-------------------------------------------------------------------===#
 
+    @inline(.always)
     def find(
         self, key: Self.K
     ) -> Optional[Self.V] where conforms_to(Self.V, Copyable):
@@ -1897,10 +1898,14 @@ struct Dict[
         print(my_dict)  # => {"a": 1, "b": 99}
         ```
         """
-        self._ensure_capacity()
         var h = self._hash_builder.hash(key)
         var found, slot_idx = self._table.find_slot(h, key)
         if not found:
+            if self._table.needs_resize():
+                self._grow_slow()
+                _, slot_idx = self._table.find_slot(h, key)
+            else:
+                self._maybe_compact_order()
             var entry = DictEntry[Self.K, Self.V](key^, default^, unsafe_hash=h)
             self._table.set_ctrl(slot_idx, h2(h))
             (self._table._slots.unsafe_offset(slot_idx)).unsafe_write(entry^)
@@ -2090,10 +2095,15 @@ struct Dict[
 
         dealloc(slot_map_alloc^)
 
+    @inline(.always)
     def _maybe_compact_order(mut self):
         """Compacts the order array if it has too many stale entries."""
         if len(self._order) <= 2 * self._table._len:
             return
+        self._compact_order_slow()
+
+    @inline(.never)
+    def _compact_order_slow(mut self):
         var new_order = List[Int32](capacity=self._table._len)
         for i in range(len(self._order)):
             var slot = Int(self._order[i])

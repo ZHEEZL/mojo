@@ -1478,5 +1478,45 @@ def test_islower_isupper_special_casing() raises:
     assert_false(StringSpan("İ").islower())
 
 
+def test_string_span_eq_all_lengths_and_positions() raises:
+    # Exercise branchless <=16 and outlined SIMD >16 equality across all lengths,
+    # unaligned offsets, and every differing byte position.
+    var base_a = List[Byte](capacity=140)
+    var base_b = List[Byte](capacity=140)
+    base_a.append(UInt8(ord("X")))
+    base_b.append(UInt8(ord("Y")))
+    base_b.append(UInt8(ord("Z")))
+    for i in range(132):
+        var ch = UInt8(ord("a") + (i % 26))
+        base_a.append(ch)
+        base_b.append(ch)
+
+    for n in range(131):
+        var sa = StringSpan(
+            unsafe_from_utf8=Span(unsafe_ptr=base_a.unsafe_ptr() + 1, length=n)
+        )
+        var sb = StringSpan(
+            unsafe_from_utf8=Span(unsafe_ptr=base_b.unsafe_ptr() + 2, length=n)
+        )
+        assert_true(sa == sb)
+        assert_false(sa != sb)
+        assert_true(sa == sa)
+        for pos in range(n):
+            var orig = base_b[2 + pos]
+            base_b[2 + pos] = orig ^ UInt8(1)
+            assert_false(sa == sb)
+            assert_true(sa != sb)
+            base_b[2 + pos] = orig
+
+    comptime eq_short = StaticString("abcdef") == StaticString("abcdef")
+    comptime ne_short = StaticString("abcdef") == StaticString("abcdeg")
+    comptime eq_long = StaticString(
+        "0123456789abcdef0123456789abcdef"
+    ) == StaticString("0123456789abcdef0123456789abcdef")
+    assert_true(eq_short)
+    assert_false(ne_short)
+    assert_true(eq_long)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

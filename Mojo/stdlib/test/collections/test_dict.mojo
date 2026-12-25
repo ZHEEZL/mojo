@@ -2061,5 +2061,46 @@ def test_insert_pointer_with_mutable_origin() raises:
     assert_equal(sd["b"][], 1)
 
 
+def test_setdefault_existing_and_growth_boundary() raises:
+    # Empty lazy dict: first setdefault allocates and inserts.
+    var d = Dict[Int, Int]()
+    ref v0 = d.setdefault(0, 100)
+    assert_equal(v0, 100)
+    v0 += 1
+    assert_equal(d[0], 101)
+
+    # Fill exactly to initial capacity growth limit (14 of 16 slots -> _growth_left == 0).
+    for i in range(1, 14):
+        _ = d.setdefault(i, i * 10)
+    var cap_before = d._reserved()
+    assert_equal(len(d), 14)
+
+    # Updating existing keys at _growth_left == 0 must NOT resize.
+    for i in range(14):
+        ref existing = d.setdefault(i, -1)
+        existing += 5
+    assert_equal(d._reserved(), cap_before)
+    assert_equal(d[0], 106)
+    assert_equal(d[13], 135)
+
+    # Inserting a new key at _growth_left == 0 must grow and preserve all entries.
+    ref v14 = d.setdefault(14, 140)
+    assert_equal(v14, 140)
+    assert_true(d._reserved() > cap_before)
+    assert_equal(len(d), 15)
+    assert_equal(d[0], 106)
+    assert_equal(d[14], 140)
+
+    # Exercise tombstone compaction followed by setdefault.
+    for i in range(12):
+        _ = d.pop(i)
+    ref v99 = d.setdefault(99, 999)
+    assert_equal(v99, 999)
+    assert_equal(d[12], 125)
+    assert_equal(d[13], 135)
+    assert_equal(d[14], 140)
+    assert_equal(d[99], 999)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

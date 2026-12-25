@@ -90,6 +90,7 @@ struct AHasher[key: U256](Defaultable, Hasher):
     var pad: UInt64
     var extra_keys: U128
 
+    @inline(.always)
     def __init__(out self):
         """Initializes the hasher."""
         comptime pi_key = Self.key ^ U256(
@@ -102,6 +103,7 @@ struct AHasher[key: U256](Defaultable, Hasher):
         self.pad = pi_key[1]
         self.extra_keys = U128(pi_key[2], pi_key[3])
 
+    @inline(.always)
     def __init__(out self, seed: U256):
         """Initializes the hasher with a runtime seed mixed into its keyed state.
 
@@ -148,6 +150,25 @@ struct AHasher[key: U256](Defaultable, Hasher):
             (self.buffer + self.pad) ^ combined
         )
 
+    @inline(.never)
+    def _update_long(mut self, ptr: ImmPointer[UInt8, _], length: Int):
+        var tail = (
+            ptr.unsafe_offset(length - 16)
+            .unsafe_bitcast[UInt64]()
+            .unsafe_load[width=2]()
+        )
+        self._large_update(tail)
+        var offset = 0
+        while length - offset > 16:
+            var block = (
+                ptr.unsafe_offset(offset)
+                .unsafe_bitcast[UInt64]()
+                .unsafe_load[width=2]()
+            )
+            self._large_update(block)
+            offset += 16
+
+    @inline(.always)
     def update(mut self, data: ImmSpan[Byte, _]):
         """Consumes provided data to update the internal buffer.
 
@@ -159,21 +180,7 @@ struct AHasher[key: U256](Defaultable, Hasher):
         self.buffer = (self.buffer + UInt64(length)) * multiple
         if length > 8:
             if length > 16:
-                var tail = (
-                    ptr.unsafe_offset(length - 16)
-                    .unsafe_bitcast[UInt64]()
-                    .unsafe_load[width=2]()
-                )
-                self._large_update(tail)
-                var offset = 0
-                while length - offset > 16:
-                    var block = (
-                        ptr.unsafe_offset(offset)
-                        .unsafe_bitcast[UInt64]()
-                        .unsafe_load[width=2]()
-                    )
-                    self._large_update(block)
-                    offset += 16
+                self._update_long(ptr, length)
             else:
                 var a = ptr.unsafe_bitcast[UInt64]().unsafe_load()
                 var b = (
@@ -186,6 +193,7 @@ struct AHasher[key: U256](Defaultable, Hasher):
             var value = _read_small(ptr, length)
             self._large_update(value)
 
+    @inline(.always)
     def _update_with_simd(mut self, new_data: SIMD[_, _]):
         """Updates the buffer value with new data.
 
