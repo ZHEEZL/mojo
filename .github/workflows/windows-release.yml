@@ -142,11 +142,16 @@ jobs:
           INCLUDE_GPU: ${{ steps.cfg.outputs.gpu }}
         run: |
           New-Item -ItemType Directory -Force C:\b, C:\bcache | Out-Null
-          $argsList = @("Stage", "-Optimized", "-ReuseServer", "-Jobs", "2")
-          if ($env:INCLUDE_GPU -eq "true") {
-            $argsList += "-WithAMDGPU"
+          $buildParams = @{
+            Action      = "Stage"
+            Optimized   = $true
+            ReuseServer = $true
+            Jobs        = if ($env:INCLUDE_GPU -eq "true") { 2 } else { 3 }
           }
-          & ./windows/build.ps1 @argsList
+          if ($env:INCLUDE_GPU -eq "true") {
+            $buildParams.WithAMDGPU = $true
+          }
+          & ./windows/build.ps1 @buildParams
 
       - name: Verify compiler, stdlib, and Intel + AMD x86-64 codegen portability
         run: |
@@ -245,9 +250,11 @@ jobs:
           $notesFile = "windows/out/release-notes.md"
           Set-Content -Path $notesFile -Value $notes -Encoding UTF8
 
-          $exists = $false
-          gh release view $tag 2>$null
-          if ($LASTEXITCODE -eq 0) { $exists = $true }
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          & gh release view $tag *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEap
 
           if ($exists) {
             gh release upload $tag $msi $msiSha $zip $zipSha --clobber
