@@ -377,6 +377,15 @@ if out is None: raise SystemExit('No AMDGPU HSACO found')"
             } elseif ($Action -eq "Stage") {
                 $srcMojo = if ($WithAMDGPU) { "bazel-bin/Mojo/tools/mojo/mojo-nvidia.exe" } else { "bazel-bin/Mojo/tools/mojo/mojo.exe" }
                 Copy-Item $srcMojo "$stage/mojo.exe" -Force
+                # Keep narrow filesystem paths in UTF-8 even on legacy system
+                # code pages. Embed before hashing the staged compiler.
+                $mt = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mt.exe" |
+                    Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+                    Select-Object -First 1
+                if (-not $mt) { throw "Windows SDK x64 Manifest Tool (mt.exe) not found" }
+                (Get-Item -LiteralPath "$stage/mojo.exe").IsReadOnly = $false
+                & $mt.FullName -nologo -manifest "$PSScriptRoot/mojo.exe.manifest" "-outputresource:$stage/mojo.exe;#1"
+                if ($LASTEXITCODE) { throw "Failed to embed UTF-8 manifest in mojo.exe" }
                 Copy-Item bazel-bin/Mojo/stdlib/std/std.mojoc $stage -Force
                 $stageList = @("mojo.exe", "std.mojoc", "CompilerRT.dll", "CompilerRT.if.lib",
                                "LLVMSupport.dll", "Globals.dll", "RuntimeGlobals.dll", "Compilation.dll")
