@@ -76,8 +76,16 @@ try {
         [Environment]::GetEnvironmentVariable('Path', 'Machine') -cne $machinePath) {
         throw 'Unexpected installation location or product registration'
     }
-    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
-    if ($link.WorkingDirectory.TrimEnd('\') -ne $root) { throw 'Wrong shortcut working directory' }
+    # WScript.Shell converts the working directory through the ANSI code page,
+    # replacing Ж with '?' on English runners. Read the Unicode shell link.
+    $shell = New-Object -ComObject Shell.Application
+    $folder = $shell.Namespace((Split-Path -Parent $shortcut))
+    $item = $folder.ParseName((Split-Path -Leaf $shortcut))
+    if (!$item -or !$item.IsLink) { throw "Missing Start Menu shortcut: $shortcut" }
+    $workingDir = $item.GetLink.WorkingDirectory.TrimEnd('\')
+    if ($workingDir -ne $root) {
+        throw "Wrong shortcut working directory: expected '$root', got '$workingDir'"
+    }
     Push-Location $root
     try {
         & ./mojo.cmd --version
