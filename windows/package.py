@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -83,12 +84,16 @@ def build_msi(archive: Path, version: str, include_gpu: bool) -> None:
             package.extractall(work)
         subprocess.run(
             [wix, "build", WINDOWS / "mojo.wxs", "-arch", "x64", "-pdbtype",
-             "none", "-d", f"Version={version}",
+             "none", "-ext", "WixToolset.UI.wixext/5.0.2", "-d", f"Version={version}",
              "-d", f"IncludeGpu={1 if include_gpu else 0}", "-o", candidate],
             cwd=work, check=True,
         )
         candidate.replace(target)
     checksum(target)
+    subprocess.run(
+        [sys.executable, WINDOWS / "setup/build.py", target, version], check=True,
+    )
+    checksum(OUT / "MojoSetup.exe")
 
 
 def main() -> None:

@@ -123,6 +123,9 @@ jobs:
             throw "Bazel SHA-256 mismatch: $actual != $expected"
           }
           dotnet tool install wix --version 5.0.2 --tool-path .win-tools/wix
+          if ($LASTEXITCODE) { throw "WiX installation failed" }
+          .win-tools/wix/wix.exe extension add -g WixToolset.UI.wixext/5.0.2
+          if ($LASTEXITCODE) { throw "WiX UI extension installation failed" }
           if ($env:INCLUDE_GPU -eq "true") {
             python -m pip install --only-binary=:all: --target .win-tools ziglang==0.15.2
           }
@@ -223,6 +226,7 @@ jobs:
           $ver = $env:REL_VER
           ./windows/test_msi.ps1 `
             -Msi "windows/out/mojo-windows-x64-$ver.msi" `
+            -ExpectedSetup "windows/out/MojoSetup.exe" `
             -ExpectedZip "windows/out/mojo-windows-x64-opt.zip" `
             -ExpectedCompiler "windows/out/opt/out/native/mojo.exe"
 
@@ -232,6 +236,8 @@ jobs:
           name: mojo-windows-x64-${{ steps.cfg.outputs.version }}
           retention-days: 30
           path: |
+            windows/out/MojoSetup.exe
+            windows/out/MojoSetup.exe.sha256
             windows/out/mojo-windows-x64-${{ steps.cfg.outputs.version }}.msi
             windows/out/mojo-windows-x64-${{ steps.cfg.outputs.version }}.msi.sha256
             windows/out/mojo-windows-x64-opt.zip
@@ -248,6 +254,8 @@ jobs:
           $tag = $env:REL_TAG
           $msi = "windows/out/mojo-windows-x64-$ver.msi"
           $msiSha = "$msi.sha256"
+          $setup = "windows/out/MojoSetup.exe"
+          $setupSha = "$setup.sha256"
           $zip = "windows/out/mojo-windows-x64-opt.zip"
           $zipSha = "$zip.sha256"
           $notes = @"
@@ -256,6 +264,7 @@ jobs:
           Native Windows x64 compiler and standard library built with baseline x86-64 compatibility (**Intel & AMD CPUs** — SSE2/AVX2/AVX-512 auto-dispatched at compile time for the user's target CPU).
 
           ### Downloads
+          - **MojoSetup.exe**: English and Russian setup with install location, user PATH and shortcut options. Run again to repair or uninstall.
           - **Windows Installer (`.msi`)**: ``mojo-windows-x64-$ver.msi`` — per-user install to ``%LOCALAPPDATA%\Programs\MojoWindowsDev`` (no admin privileges required, Start Menu shortcut, clean uninstall).
           - **Portable Archive (`.zip`)**: ``mojo-windows-x64-opt.zip`` — extract anywhere and run ``mojo.cmd``.
           - **SHA-256 Checksums**: ``*.sha256``
@@ -280,10 +289,10 @@ jobs:
           $ErrorActionPreference = $prevEap
 
           if ($exists) {
-            gh release upload $tag $msi $msiSha $zip $zipSha --clobber
+            gh release upload $tag $setup $setupSha $msi $msiSha $zip $zipSha --clobber
             gh release edit $tag --notes-file $notesFile
           } else {
-            gh release create $tag $msi $msiSha $zip $zipSha `
+            gh release create $tag $setup $setupSha $msi $msiSha $zip $zipSha `
               --target "$($env:GITHUB_SHA)" `
               --title "Mojo Windows x64 $ver" `
               --notes-file $notesFile `

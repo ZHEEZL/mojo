@@ -1,12 +1,24 @@
 param(
     [Parameter(Mandatory)][string]$Msi,
     [string]$PreviousMsi,
+    [string]$ExpectedSetup,
     [string]$ExpectedCompiler,
     [string]$ExpectedZip
 )
 
 $ErrorActionPreference = 'Stop'
 $package = (Resolve-Path -LiteralPath $Msi).Path
+if ($ExpectedSetup) {
+    $setup = [Reflection.Assembly]::LoadFile((Resolve-Path -LiteralPath $ExpectedSetup).Path)
+    $stream = $setup.GetManifestResourceStream('package.msi')
+    if (!$stream) { throw 'MojoSetup.exe is missing its embedded MSI' }
+    try {
+        if ((Get-FileHash -InputStream $stream).Hash -ne (Get-FileHash -LiteralPath $package).Hash) {
+            throw 'MojoSetup.exe contains a different MSI'
+        }
+    } finally { $stream.Dispose() }
+    Write-Output 'Embedded MSI matches installer'
+}
 $key = 'HKCU:\Software\MojoWindowsDev'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Mojo Windows Dev.lnk'
 $default = Join-Path $env:LOCALAPPDATA 'Programs\MojoWindowsDev'

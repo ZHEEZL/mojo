@@ -184,11 +184,17 @@ See the [portable instructions](portable.md) for prerequisites.
 
 ## Windows Installer
 
-The x64 MSI installs the contents of the tested archive for the current
-user in `%LOCALAPPDATA%\Programs\MojoWindowsDev`. Open **Mojo Windows Dev**
-from Start, then run `mojo.cmd run hello.mojo`. The shortcut opens a command
-prompt in the installation directory. The installer leaves both PATH values
-unchanged. Remove it through Windows Settings under Installed apps.
+Run `MojoSetup.exe` for the English or Russian setup wizard. It contains the
+x64 MSI and installs for the current user. The default folder is
+`%LOCALAPPDATA%\Programs\MojoWindowsDev`. You can choose another folder,
+add it to your user PATH, and choose Start menu and desktop shortcuts.
+Open a new terminal to use the updated PATH. The machine PATH stays unchanged.
+Select **Launch Mojo** and run `mojo.cmd run hello.mojo` to test the compiler.
+Run the same EXE again for repair or removal.
+
+For unattended deployment, the MSI accepts `INSTALLFOLDER`, `ADDTOPATH=1`,
+`STARTMENU=0` and `DESKTOPLINK=1`. By default only the Start menu shortcut
+is enabled. Windows Settings also supports removal.
 Keep projects outside the installation directory.
 
 To build the unsigned MSI after staging, use a .NET SDK and WiX 5.
@@ -197,7 +203,8 @@ of the compiler's development version. Increase it for each upgrade.
 
 ```powershell
 dotnet tool install wix --version 5.0.2 --tool-path .win-tools/wix
-python windows/package.py --optimized --msi 1.4.8
+.win-tools/wix/wix.exe extension add -g WixToolset.UI.wixext/5.0.2
+python windows/package.py --optimized --msi 1.4.10
 ```
 
 In a profile without an existing installation, the following test installs

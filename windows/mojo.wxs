@@ -1,29 +1,90 @@
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="Mojo Windows Dev (x64)" Manufacturer="Mojo Windows community"
            Version="$(Version)" Scope="perUser" InstallerVersion="500"
            UpgradeCode="6bd47d54-27ec-475b-8c3f-37558dc967f9">
     <MajorUpgrade DowngradeErrorMessage="A newer Mojo Windows Dev build is installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="low" />
     <Launch Condition="VersionNT64" Message="Mojo requires x64 Windows." />
-    <Property Id="INSTALLFOLDER" Secure="yes">
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <Property Id="ADDTOPATH" Secure="yes" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open the Mojo command prompt" />
+    <CustomAction Id="OpenMojo" Directory="INSTALLFOLDER" Return="asyncNoWait"
+                  ExeCommand="&quot;[System64Folder]cmd.exe&quot; /D /K .\mojo.cmd --version" />
+    <UI>
+      <!-- Replace the stock sample EULA with package information and PATH opt-in. -->
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="MojoOptionsDlg"
+               Order="10" Condition="NOT Installed" />
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="MojoOptionsDlg" Order="10" />
+      <Dialog Id="MojoOptionsDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="Banner" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="yes" Text="WixUI_Bmp_Banner" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="250" Height="16" Transparent="yes"
+                 Text="{\WixUI_Font_Title}Command line options" />
+        <Control Id="Scope" Type="Text" X="25" Y="24" Width="270" Height="15" Transparent="yes"
+                 Text="Mojo will be installed for your Windows account." />
+        <Control Id="Line" Type="Line" X="0" Y="44" Width="370" Height="1" />
+        <Control Id="Path" Type="CheckBox" X="22" Y="65" Width="325" Height="18"
+                 Property="ADDTOPATH" CheckBoxValue="1" Text="Add Mojo to my user &amp;PATH" />
+        <Control Id="Help" Type="Text" X="35" Y="87" Width="300" Height="42"
+                 Text="Run mojo from any folder in a new terminal. If unchecked, use Mojo Windows Dev from the Start menu." />
+        <Control Id="Info" Type="Text" X="22" Y="147" Width="322" Height="50"
+                 Text="Choose the installation folder on the next screen. Keep your projects in a separate folder. License terms and notices are included in LICENSE and Licenses." />
+        <Control Id="Bottom" Type="Line" X="0" Y="234" Width="370" Height="1" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="&amp;Back">
+          <Publish Event="NewDialog" Value="WelcomeDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="&amp;Next">
+          <Publish Event="NewDialog" Value="InstallDirDlg" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="OpenMojo" Order="1"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed AND NOT REMOVE" />
+    </UI>
+    <Property Id="PREVIOUSFOLDER" Secure="yes">
       <RegistrySearch Id="ExistingLocation" Root="HKCU" Key="Software\MojoWindowsDev"
                       Name="Location" Type="raw" />
     </Property>
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <SetProperty Id="INSTALLFOLDER" Value="[PREVIOUSFOLDER]" After="AppSearch"
+                 Sequence="both" Condition="PREVIOUSFOLDER AND NOT INSTALLFOLDER" />
+    <Property Id="STARTMENU" Secure="yes" />
+    <Property Id="DESKTOPLINK" Secure="yes" />
+    <StandardDirectory Id="DesktopFolder" />
     <StandardDirectory Id="ProgramMenuFolder" />
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="MojoWindowsDev">
+          <Component Id="UserPath" Guid="AF87C18B-FF65-4BC6-8493-3D0D1EB43F37" Condition="ADDTOPATH = 1">
+            <Environment Id="MojoPath" Name="PATH" Action="set" Part="last" System="no"
+                         Permanent="no" Value="[INSTALLFOLDER]" />
+            <RegistryValue Root="HKCU" Key="Software\MojoWindowsDev" Name="UserPath"
+                           Type="integer" Value="1" KeyPath="yes" />
+          </Component>
           <Component Id="Launcher" Guid="4110b69a-f40a-42bd-bd4c-a8609c77a7e2">
             <File Source="mojo.cmd" />
             <File Source="hello.mojo" />
             <File Source="README.md" />
             <File Source="LICENSE" />
-            <Shortcut Id="Console" Name="Mojo Windows Dev" Directory="ProgramMenuFolder"
-                      Target="[SystemFolder]cmd.exe" Arguments="/D /K .\mojo.cmd --version"
-                      WorkingDirectory="INSTALLFOLDER" />
             <RegistryValue Root="HKCU" Key="Software\MojoWindowsDev" Name="Location"
                            Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
             <RemoveFolder Id="RemoveRoot" On="uninstall" />
+          </Component>
+          <Component Id="MenuLink" Guid="EA3F46D4-87FA-4079-BC5C-C9BC08724361" Condition="STARTMENU &lt;&gt; &quot;0&quot;">
+            <Shortcut Id="Console" Name="Mojo Windows Dev" Directory="ProgramMenuFolder"
+                      Target="[System64Folder]cmd.exe" Arguments="/D /K .\mojo.cmd --version"
+                      WorkingDirectory="INSTALLFOLDER" />
+            <RegistryValue Root="HKCU" Key="Software\MojoWindowsDev" Name="MenuLink"
+                           Type="integer" Value="1" KeyPath="yes" />
+          </Component>
+          <Component Id="DesktopLink" Guid="132BBE00-E3A0-4D4D-8EC9-6A857B280056" Condition="DESKTOPLINK = 1">
+            <Shortcut Id="DesktopConsole" Name="Mojo Windows Dev" Directory="DesktopFolder"
+                      Target="[System64Folder]cmd.exe" Arguments="/D /K .\mojo.cmd --version"
+                      WorkingDirectory="INSTALLFOLDER" />
+            <RegistryValue Root="HKCU" Key="Software\MojoWindowsDev" Name="DesktopLink"
+                           Type="integer" Value="1" KeyPath="yes" />
           </Component>
           <Directory Id="LicensesDir" Name="Licenses">
             <Component Id="Notices" Guid="c27348f5-bc0f-48b6-a733-4e30247973b8">
@@ -66,6 +127,9 @@
     </StandardDirectory>
     <Feature Id="Mojo" Title="Mojo Windows Dev">
       <ComponentRef Id="Launcher" />
+      <ComponentRef Id="UserPath" />
+      <ComponentRef Id="MenuLink" />
+      <ComponentRef Id="DesktopLink" />
       <ComponentRef Id="Notices" />
       <ComponentRef Id="Compiler" />
     </Feature>
