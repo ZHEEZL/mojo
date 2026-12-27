@@ -1,6 +1,7 @@
 name: Windows installer 1.4.10
 
 on:
+  workflow_dispatch:
   push:
     tags: ['windows-v1.4.10']
 

@@ -122,5 +122,20 @@ if ((Test-Path $shortcut) -or (Test-Path $key) -or (Get-MojoProduct) -or
     throw 'Incomplete removal or user file lost'
 }
 Remove-Item -LiteralPath $marker
-[IO.Directory]::Delete($root)
+# A Windows file handle can outlive the uninstall. Retry only sharing
+# violations on the empty test directory, never remove leftover files.
+for ($attempt = 0; ; $attempt++) {
+    try {
+        [IO.Directory]::Delete($root)
+        break
+    } catch [IO.IOException] {
+        if (($_.Exception.GetBaseException().HResult -band 0xffff) -ne 32) { throw }
+        if ($attempt -ge 40) {
+            if (@(Get-ChildItem -LiteralPath $root -Force).Count) { throw }
+            Write-Warning "Empty test directory still in use: $root"
+            break
+        }
+        Start-Sleep -Milliseconds 250
+    }
+}
 Write-Output 'Removal and user data preservation passed'
