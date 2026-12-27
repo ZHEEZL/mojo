@@ -1,0 +1,62 @@
+name: Windows installer 1.4.10
+
+on:
+  push:
+    tags: ['windows-v1.4.10']
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      GH_REPO: ZHEEZL/mojo
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify the unchanged Windows 1.4.9 compiler archive
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force windows/out | Out-Null
+          gh release download windows-v1.4.9 -p mojo-windows-x64-opt.zip -D windows/out
+          if ($LASTEXITCODE) { throw "Download failed" }
+          $zip = 'windows/out/mojo-windows-x64-opt.zip'
+          if ((Get-FileHash $zip).Hash -ne '55ed1666e04c31d5a47e80c41e19337aae6bfc8fc0417d2702ca1b726c72fe4c') {
+            throw "Unexpected compiler archive"
+          }
+      - name: Build and test the installers
+        shell: pwsh
+        run: |
+          dotnet tool install wix --version 5.0.2 --tool-path .win-tools/wix
+          if ($LASTEXITCODE) { throw "WiX installation failed" }
+          .win-tools/wix/wix.exe extension add -g WixToolset.UI.wixext/5.0.2
+          if ($LASTEXITCODE) { throw "WiX UI installation failed" }
+          python -c "import sys; sys.path.insert(0, 'windows'); import package as p; z=p.OUT/'mojo-windows-x64-opt.zip'; p.checksum(z); p.build_msi(z, '1.4.10', False)"
+          if ($LASTEXITCODE) { throw "Packaging failed" }
+          ./windows/test_msi.ps1 -Msi windows/out/mojo-windows-x64-1.4.10.msi -ExpectedSetup windows/out/MojoSetup.exe -ExpectedZip windows/out/mojo-windows-x64-opt.zip
+      - name: Publish verified setup
+        shell: pwsh
+        working-directory: windows/out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          @'
+          **[Download MojoSetup.exe](https://github.com/ZHEEZL/mojo/releases/download/windows-v1.4.10/MojoSetup.exe)** for Windows x64. The MSI is included.
+
+          - Switch between English and Russian, choose the installation folder and select shortcuts.
+          - Optionally add Mojo to your user PATH. Open a new terminal after installation.
+          - Launch Mojo after setup or run the installer again to repair or uninstall.
+
+          This unsigned community preview updates the installer. The compiler and portable ZIP are unchanged from [1.4.9](https://github.com/ZHEEZL/mojo/releases/tag/windows-v1.4.9). Use the separate MSI for unattended deployment. Native compilation requires Visual Studio x64 C++ Build Tools and the Windows SDK.
+          '@ | Set-Content notes.md -Encoding utf8
+          $assets = @('MojoSetup.exe','mojo-windows-x64-1.4.10.msi','mojo-windows-x64-opt.zip')
+          $assets += @($assets | ForEach-Object { "$_.sha256" })
+          gh release create windows-v1.4.10 @assets --verify-tag --prerelease --title "Mojo Windows x64 1.4.10 — MojoSetup" --notes-file notes.md
